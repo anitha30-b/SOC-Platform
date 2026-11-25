@@ -10,6 +10,10 @@ const outcomeHelpers = fs.existsSync(helperPath) ? vm.runInNewContext(
   '(function(){'+fs.readFileSync(helperPath,'utf8').replace(/^export /gm,'')+
   '\nreturn {getToolOutcome,isTerminalToolStatus,normalizeToolStatus};})()'
 ) : {};
+Object.assign(outcomeHelpers, vm.runInNewContext(
+  '(function(){'+fs.readFileSync(path.join(path.dirname(filename),'toolExecution.mjs'),'utf8').replace(/^export /gm,'')+
+  '\nreturn {combinedOutcomeStatus};})()'
+));
 const pending = () => new Promise(resolve => setImmediate(resolve));
 
 function section(startText, endText) {
@@ -100,7 +104,7 @@ function coordinate(nmapResult, nmapStatus, digResult={status:'completed'}, digS
   const set=key=>value=>{state[key]=value;};
   vm.runInNewContext(source.slice(start,end),{
     ...outcomeHelpers,
-    vaptRunId:'synthetic-run',vaptRunRedirected:false,vaptRunTools:['nmap','dig'],
+    vaptRunId:'synthetic-run',vaptRunStartedAt:Date.now()-10000,vaptRunRedirected:false,vaptRunTools:['nmap','dig'],
     vaptRunResults:{nmap:nmapResult,dig:digResult},toolStatuses:{nmap:nmapStatus,dig:digStatus},
     genericToolJobs:{},targetUrl:'https://synthetic.invalid',Date,
     console:{log:()=>{}},

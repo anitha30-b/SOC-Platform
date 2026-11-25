@@ -1,0 +1,23 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {pathToFileURL} = require('node:url');
+(async () => {
+  const {savedAssessmentIds, runtimeEvidence} = await import(pathToFileURL(path.join(__dirname,'../src/multiToolEvidence.mjs')));
+  const results = {nmap:{assessment_id:2},dig:{elapsed_seconds:0.02},nuclei:{persistence:{assessment_id:3}},missing:null};
+  const tools = Object.keys(results), get = id => results[id];
+  assert.deepEqual(savedAssessmentIds({ui_run_id:'vapt-browser-run'},tools,get),[2,3]);
+  assert.deepEqual(savedAssessmentIds({run_id:'vapt-browser-run'},[],get),[]);
+  const legacy = runtimeEvidence({},tools,get);
+  assert.equal(legacy.label,'Longest reported tool time');
+  assert.equal(legacy.seconds,0.02);
+  assert.match(legacy.detail,/1\/4/);
+  assert.match(legacy.detail,/unavailable/);
+  assert.equal(runtimeEvidence({execution:{browser_elapsed_seconds:102}},tools,get).seconds,102);
+  assert.equal(runtimeEvidence({},['missing'],get).seconds,null);
+  const app = fs.readFileSync(path.join(__dirname,'../src/App.jsx'),'utf8');
+  assert.match(app,/ui_run_id: vaptRunId/);
+  assert.match(app,/savedAssessmentIds\(scanResult, tools, getToolResult\)/);
+  assert.match(app,/runtimeEvidence\(scanResult, tools, getToolResult\)/);
+  console.log('PASS: saved child assessment IDs stay distinct from browser run references; partial tool timing cannot imply total assessment duration.');
+})().catch(error => {console.error(error);process.exitCode=1;});

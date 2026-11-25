@@ -34,8 +34,15 @@ def effective_tool_permissions(db, user):
                   .filter(UserToolPermission.user_id == user.id).all()}
     inherited = {row.tool_id: row.allowed for row in db.query(RoleToolPermission)
                  .filter(RoleToolPermission.role_id == user.role_id).all()}
-    return [{'tool_id': tool.id, 'tool_name': tool.name, 'category': tool.category,
+    rows = [{'tool_id': tool.id, 'tool_name': tool.name, 'category': tool.category,
              'description': tool.description, 'tool_type': tool.tool_type, 'tool_enabled': tool.enabled,
              'allowed': bool(tool.enabled and individual.get(tool.id, inherited.get(tool.id, False))),
              'permission_state': ('allow' if individual[tool.id] else 'deny') if tool.id in individual else 'inherit'}
             for tool in tools]
+    for row in rows:
+        row['permission_allowed'] = row['allowed']
+        row['restriction_reason'] = None
+        if row['tool_name'].strip().lower() == 'masscan' and user.role_id != 3:
+            row['allowed'] = False
+            row['restriction_reason'] = 'Masscan launch requires an administrator account.'
+    return rows

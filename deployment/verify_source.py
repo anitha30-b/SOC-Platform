@@ -5,6 +5,7 @@ Python test subprocesses use SQLite and block real network/process execution.
 The allowlist is intentional: unreviewed test files are not executed automatically.
 """
 import ast
+import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -20,7 +21,7 @@ HERE=Path(__file__).resolve().parent
 USER_TESTS=[
     'admin_user_integration_regression.py','applications_accuracy_regression.py',
     'asset_list_scope_regression.py','asset_registration_regression.py',
-    'copilot_regression.py','dashboard_accuracy_regression.py',
+    'copilot_regression.py','dashboard_accuracy_regression.py','admin_dashboard_accuracy_regression.py','system_health_controls_regression.py',
     'hunting_authorization_regression.py','incident_authorization_regression.py',
     'ioc_authorization_regression.py','logs_scope_regression.py',
     'nmap_profile_separation_regression.py','notification_authorization_regression.py',
@@ -30,7 +31,8 @@ USER_TESTS=[
     'support_authorization_regression.py','support_privacy_regression.py',
     'test_hunting_identity.py','test_ioc_url_matching.py','test_mitre_coverage_catalogue.py',
     'test_network_correlation.py','uptime_authorization_regression.py',
-    'websocket_responsiveness_regression.py',
+    'websocket_responsiveness_regression.py','startup_controls_regression.py','database_driver_regression.py',
+    'credential_job_authorization_regression.py',
 ]
 INTEGRATION_TESTS = ['detection_scope_regression.py', 'detection_legacy_scope_regression.py', 'detection_configuration_contract_regression.py', 'detection_display_linkage_regression.py', 'generic_tool_job_authorization_regression.py', 'nmap_multi_pass_regression.py', 'nmap_owned_inventory_regression.py', 'server_report_snapshot_regression.py', 'tool_event_ownership_regression.py', 'tool_output_accuracy_regression.py', 'admin_discovered_servers_regression.py', 'nuclei_assessment_linkage_regression.py', 'nuclei_report_contract_regression.py', 'report_display_linkage_regression.py', 'zap_access_regression.py', 'zap_assessment_linkage_regression.py', 'subdomain_workflow_regression.py', 'zap_configuration_regression.py', 'subdomain_permission_catalogue_regression.py', 'subdomain_profile_regression.py']
 ENGINE_TESTS=[
@@ -39,13 +41,18 @@ ENGINE_TESTS=[
 ]
 FRONTEND_TESTS = ['security_events_search_regression.cjs', 'tool_result_display_regression.cjs', 'tool_count_report_regression.cjs', 'admin_discovery_refresh_regression.cjs', 'deployment_api_regression.cjs', 'subdomain_results_refresh_regression.cjs', 'subdomain_vapt_display_regression.cjs', 'subdomain_profiles_ui_regression.cjs', 'user_navigation_regression.cjs']
 
-FRONTEND_TESTS.append('report_assessment_selection_regression.cjs')
+FRONTEND_TESTS.extend(['report_assessment_selection_regression.cjs','admin_overview_regression.cjs','report_presentation_regression.cjs','multi_tool_evidence_regression.cjs','tool_failure_evidence_regression.cjs'])
+FRONTEND_TESTS.append('tool_execution_requirements_regression.cjs')
 
 BOOTSTRAP=r'''
-import os, runpy, socket, sys, unittest
+import os, platform, runpy, socket, sys, unittest
 from pathlib import Path
 os.environ['DATABASE_URL']='sqlite://'
 os.environ['JWT_SECRET_KEY']='isolated-combined-soc-audit-not-for-deployment'
+os.environ['PYTHON_DOTENV_DISABLED']='1'
+# Windows platform discovery may invoke `ver`; finish this runtime metadata
+# lookup before denying processes inside test execution.
+platform.uname()
 root=Path.cwd()
 backend=root/'backend'
 sys.path.insert(0,str(backend))
@@ -54,6 +61,14 @@ path=Path(sys.argv[1]).resolve()
 if not path.is_relative_to(backend.resolve()):
     raise SystemExit('Test path is outside the backend.')
 def deny_execution(event,args):
+    if os.name == 'nt' and event in {'socket.connect','socket.bind'}:
+        # asyncio's Windows self-pipe uses the stdlib TCP socketpair fallback.
+        # Permit only those loopback operations, never test/API target sockets.
+        address = args[1] if len(args) > 1 else None
+        frame = sys._getframe(1)
+        if (isinstance(address, tuple) and address[0] in {'127.0.0.1', '::1'}
+            and frame.f_code is socket.socketpair.__code__):
+            return
     if event in {'socket.connect','socket.bind','subprocess.Popen','os.system','os.posix_spawn','os.spawn'}:
         raise RuntimeError('Isolated verification blocked real network/process execution: '+event)
 sys.addaudithook(deny_execution)
@@ -81,14 +96,21 @@ def manifest(root):
     checks=[]
     for name in USER_TESTS+INTEGRATION_TESTS:
         path=root/'backend/tests'/name
-        checks.append((name,[sys.executable,'-c',BOOTSTRAP,str(path)],root,path,180))
+        # This reviewed driver test launches its own isolated Python interpreter
+        # with psycopg2.connect patched to reject database connections.
+        command = [sys.executable,str(path)] if name == 'database_driver_regression.py' else [sys.executable,'-c',BOOTSTRAP,str(path)]
+        checks.append((name,command,root,path,180))
     for name in ENGINE_TESTS:
         path=root/'backend'/name
         checks.append((name,[sys.executable,'-c',BOOTSTRAP,str(path)],root,path,180))
     for name in FRONTEND_TESTS:
         path=root/'frontend/tests'/name
         checks.append((name,['node',str(path)],root/'frontend',path,90))
-    checks.append(('frontend_production_build',['npm','run','build'],root/'frontend',root/'frontend/package.json',240))
+    guard_test = root/'deployment/test_verification_isolation.py'
+    checks.append(('verification_isolation',[sys.executable,str(guard_test)],root,guard_test,90))
+    network_guard_test = root/'deployment/test_verification_network_guard.py'
+    checks.append(('verification_network_guard',[sys.executable,str(network_guard_test)],root,network_guard_test,90))
+    checks.append(('frontend_production_build',[shutil.which('npm') or 'npm','run','build'],root/'frontend',root/'frontend/package.json',240))
     return checks
 
 
@@ -115,11 +137,15 @@ def run_check(name,command,cwd,path,timeout,directory,env):
     except OSError as exc:
         row['status']='RUNNER_ERROR'
         row['error_type']=type(exc).__name__
+        logfile.write_text('Runner error: '+str(exc),encoding='utf-8')
     row['seconds']=round(time.monotonic()-started,2)
     return row
 
 
 def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--only',nargs='+',help='Rerun named checks from the reviewed allowlist.')
+    args=parser.parse_args()
     if Path.cwd().resolve()!=ROOT:
         raise SystemExit('Run from the extracted SOC-Platform root.')
     os.umask(0o077)
@@ -127,12 +153,18 @@ def main():
     directory.mkdir(parents=True)
     env=os.environ.copy()
     env.update(DATABASE_URL='sqlite://',JWT_SECRET_KEY='isolated-combined-soc-audit-not-for-deployment',
+               PYTHON_DOTENV_DISABLED='1',PYTHONUTF8='1',
                SOC_NMAP_AUDIT_BACKEND=str(ROOT/'backend'),SOC_REPORT_AUDIT_BACKEND=str(ROOT/'backend'),
                SOC_SCAN_AUDIT_BACKEND=str(ROOT/'backend'),PYTHONUNBUFFERED='1')
     env['SOC_TOOL_AUDIT_BACKEND']=str(ROOT/'backend')
     env['PYTHONPATH']=str(ROOT/'backend')+os.pathsep+str(ROOT/'backend/tests')
     checks=manifest(ROOT)
-    report={'started_at':datetime.now(timezone.utc).isoformat(),'checks':[], 'limits':[
+    if args.only:
+        unknown=set(args.only)-{row[0] for row in checks}
+        if unknown:
+            raise SystemExit('Unreviewed check name(s): '+', '.join(sorted(unknown)))
+        checks=[row for row in checks if row[0] in args.only]
+    report={'started_at':datetime.now(timezone.utc).isoformat(),'checks':[], 'selected_checks':args.only, 'limits':[
         'Only the explicitly reviewed suites are included; this is not a certification of every endpoint or business feature.',
         'Python test networking and real process execution are blocked; scanner processes and subprocess callbacks are mocked.',
         'Does not verify all tools against live targets, browser rendering, deployment or billing.',

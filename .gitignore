@@ -57,3 +57,4 @@ backend/data/
 *.py.*-backup
 *.jsx.*-backup
 /backend/.zap-runtime.local.json
+/deployment/outputs/

@@ -1,0 +1,25 @@
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const {pathToFileURL} = require('node:url');
+(async () => {
+  const {severityDistribution, formatCvss, scoredCvss} = await import(pathToFileURL(path.join(__dirname, '../src/reportPresentation.mjs')));
+  const rows = severityDistribution({critical:1,high:2,medium:3,low:1,info:4,unrated:2,none:1,unknown:1});
+  assert.equal(rows.reduce((sum, [, count]) => sum + count, 0), 15);
+  assert.equal(new Map(rows).get('INFO'), 4);
+  assert.equal(new Map(rows).get('UNRATED'), 3);
+  assert.deepEqual(severityDistribution({HIGH:2,INFORMATIONAL:1}), [['HIGH',2],['INFO',1]]);
+  assert.deepEqual(severityDistribution({}), []);
+  assert.equal(formatCvss(null), 'Not scored');
+  assert.equal(formatCvss(undefined), 'Not scored');
+  assert.equal(formatCvss(0), '0.00');
+  assert.equal(formatCvss(8.1), '8.10');
+  assert.equal(formatCvss(11), 'Not scored');
+  assert.deepEqual(scoredCvss([{cvss_score:null}]), {average:null,highest:null});
+  assert.deepEqual(scoredCvss([{cvss_score:null},{cvss_score:0},{cvss_score:8}]), {average:4,highest:8});
+  const app = fs.readFileSync(path.join(__dirname, '../src/App.jsx'), 'utf8');
+  const body = app.slice(app.indexOf('function VAPTReportResults('));
+  assert.match(body, /severityDistribution\(severity\)/);
+  assert.match(body, /formatCvss\(risk.average_cvss\)/);
+  console.log('PASS: saved report lower/uppercase severity totals, INFO/UNRATED, unavailable CVSS and genuine zero scores.');
+})().catch(error => {console.error(error);process.exitCode=1;});

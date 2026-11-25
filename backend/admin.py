@@ -11,6 +11,7 @@ from models import (
     Role,
     Client,
     Assessment,
+    SecurityFinding,
     SecurityTool,
     UserToolPermission,
     RoleToolPermission,
@@ -50,11 +51,14 @@ router = APIRouter(
 @router.get("/dashboard")
 def admin_dashboard(
     current_user: User = Depends(require_role(3)),
+    db: Session = Depends(get_db),
 ):
     return {
         "message": "Welcome to the Admin Dashboard",
         "user": current_user.username,
         "role": "Admin",
+        "total_users": db.query(User).count(),
+        "total_findings": db.query(SecurityFinding).count(),
     }
 
 

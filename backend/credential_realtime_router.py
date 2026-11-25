@@ -10,11 +10,16 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
-from vapt import is_private_or_reserved_host
+from vapt import is_private_or_reserved_host, require_user_tool_permission
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from database import get_db
+from models import User
+from rbac import get_current_user
 
 
 router = APIRouter(
@@ -53,11 +58,37 @@ def _is_lab_target(target: str) -> bool:
         return target.endswith((".local", ".lab", ".test"))
 
 
-def _validate_existing_file(path: str, label: str) -> str:
-    resolved = Path(path).expanduser().resolve()
+def require_credential_access(current_user: User = Depends(get_current_user)):
+    if current_user.role_id not in (1, 3):
+        raise HTTPException(status_code=403, detail="Credential testing is not available for this role.")
+    return current_user
 
-    if not resolved.is_file():
-        raise ValueError(f"{label} file does not exist: {resolved}")
+
+def _owned_job(jobs: dict, job_id: str, current_user: User) -> dict:
+    job = jobs.get(job_id)
+    owner = job.get("user_id") if job else None
+    if type(owner) is not int or owner <= 0 or owner != current_user.id:
+        raise HTTPException(status_code=404, detail="Credential job not found")
+    return job
+
+
+def _validate_existing_file(path: str, label: str, user_id: int) -> str:
+    """Only consume inputs explicitly staged for this authenticated owner."""
+    if type(user_id) is not int or user_id <= 0:
+        raise ValueError("A valid credential input owner is required.")
+    root = Path(os.environ.get("SOC_CREDENTIAL_INPUT_ROOT") or
+                Path(__file__).resolve().parent / "runtime_state" / "credential_inputs").expanduser().resolve()
+    owner_root = root / str(user_id)
+    # Do not allow an owner directory symlink to redirect into another account.
+    if owner_root.resolve() != owner_root:
+        raise ValueError("Credential input directory must not redirect outside its owner scope.")
+    candidate = Path(path).expanduser()
+    resolved = (candidate if candidate.is_absolute() else owner_root / candidate).resolve()
+    if not resolved.is_relative_to(owner_root):
+        raise ValueError(f"{label} must be an approved file in your credential input directory.")
+
+    if not resolved.is_file() or resolved.stat().st_size == 0:
+        raise ValueError(f"{label} approved input file is missing or empty.")
 
     return str(resolved)
 
@@ -86,7 +117,9 @@ class HydraRequest(BaseModel):
     extra_options: list[str] = Field(default_factory=list, max_length=10)
 
 
-def _validate_hydra_request(request: HydraRequest) -> tuple[str, bool]:
+def _validate_hydra_request(request: HydraRequest, user_id: int) -> tuple[str, bool]:
+    if request.extra_options:
+        raise ValueError("Extra Hydra options are not supported by this approved profile.")
     target = request.target.strip()
     use_ssl = False
 
@@ -136,10 +169,12 @@ def _validate_hydra_request(request: HydraRequest) -> tuple[str, bool]:
 
     if service not in allowed_services:
         raise ValueError(f"Unsupported Hydra service: {service}")
+    request.service = service
 
     password_list = _validate_existing_file(
         request.password_list,
         "Password wordlist",
+        user_id,
     )
 
     return password_list, use_ssl
@@ -149,7 +184,7 @@ async def _run_hydra(job_id: str, request: HydraRequest):
     job = HYDRA_JOBS[job_id]
 
     try:
-        password_list, use_ssl = _validate_hydra_request(request)
+        password_list, use_ssl = _validate_hydra_request(request, job["user_id"])
 
         executable = shutil.which("hydra")
         if not executable:
@@ -241,8 +276,9 @@ async def _run_hydra(job_id: str, request: HydraRequest):
             job["stage"] = "Hydra credential test completed"
             job["progress"] = 100
         else:
-            job["status"] = "completed"
-            job["stage"] = "Hydra completed with no successful result or a tool error"
+            job["status"] = "failed"
+            job["stage"] = "Hydra exited with a tool error"
+            job["error"] = f"Hydra returned exit code {return_code}; review the recorded output."
             job["progress"] = 100
 
         job["completed_at"] = _now()
@@ -255,9 +291,16 @@ async def _run_hydra(job_id: str, request: HydraRequest):
 
 
 @router.post("/hydra/run")
-async def start_hydra(request: HydraRequest):
+async def start_hydra(
+    request: HydraRequest,
+    current_user: User = Depends(require_credential_access),
+    db: Session = Depends(get_db),
+):
+    require_user_tool_permission(db, current_user, "Hydra")
     try:
-        _validate_hydra_request(request)
+        # Validation normalizes URL/port/service. Preserve the original scheme
+        # until the worker validates it again so HTTPS keeps its SSL flag.
+        _validate_hydra_request(request.model_copy(deep=True), current_user.id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -266,6 +309,8 @@ async def start_hydra(request: HydraRequest):
     HYDRA_JOBS[job_id] = {
         "job_id": job_id,
         "tool": "hydra",
+        "user_id": current_user.id,
+        "client_id": current_user.client_id,
         "status": "queued",
         "stage": "Queued",
         "progress": 0,
@@ -291,31 +336,18 @@ async def start_hydra(request: HydraRequest):
 
 
 @router.get("/hydra/{job_id}/progress")
-async def hydra_progress(job_id: str):
-    job = HYDRA_JOBS.get(job_id)
-
-    if not job:
-        raise HTTPException(status_code=404, detail="Hydra job not found")
-
-    return job
+async def hydra_progress(job_id: str, current_user: User = Depends(require_credential_access)):
+    return _owned_job(HYDRA_JOBS, job_id, current_user)
 
 
 @router.get("/hydra/{job_id}/results")
-async def hydra_results(job_id: str):
-    job = HYDRA_JOBS.get(job_id)
-
-    if not job:
-        raise HTTPException(status_code=404, detail="Hydra job not found")
-
-    return job
+async def hydra_results(job_id: str, current_user: User = Depends(require_credential_access)):
+    return _owned_job(HYDRA_JOBS, job_id, current_user)
 
 
 @router.post("/hydra/{job_id}/cancel")
-async def cancel_hydra(job_id: str):
-    job = HYDRA_JOBS.get(job_id)
-
-    if not job:
-        raise HTTPException(status_code=404, detail="Hydra job not found")
+async def cancel_hydra(job_id: str, current_user: User = Depends(require_credential_access)):
+    job = _owned_job(HYDRA_JOBS, job_id, current_user)
 
     job["cancel_requested"] = True
 
@@ -335,10 +367,11 @@ class JohnRequest(BaseModel):
     format: str = Field(default="Raw-MD5", max_length=100)
 
 
-def _validate_john_request(request: JohnRequest) -> tuple[str, str | None]:
+def _validate_john_request(request: JohnRequest, user_id: int) -> tuple[str, str | None]:
     hash_file = _validate_existing_file(
         request.hash_file,
         "Hash",
+        user_id,
     )
 
     wordlist = None
@@ -347,6 +380,7 @@ def _validate_john_request(request: JohnRequest) -> tuple[str, str | None]:
         wordlist = _validate_existing_file(
             request.wordlist,
             "Wordlist",
+            user_id,
         )
 
     return hash_file, wordlist
@@ -356,7 +390,7 @@ async def _run_john(job_id: str, request: JohnRequest):
     job = JOHN_JOBS[job_id]
 
     try:
-        hash_file, wordlist = _validate_john_request(request)
+        hash_file, wordlist = _validate_john_request(request, job["user_id"])
 
         executable = shutil.which("john")
         if not executable:
@@ -426,8 +460,9 @@ async def _run_john(job_id: str, request: JohnRequest):
             job["stage"] = "John the Ripper completed"
             job["progress"] = 100
         else:
-            job["status"] = "completed"
-            job["stage"] = "John completed with no recovered password or a tool error"
+            job["status"] = "failed"
+            job["stage"] = "John the Ripper exited with a tool error"
+            job["error"] = f"John returned exit code {return_code}; review the recorded output."
             job["progress"] = 100
 
         job["completed_at"] = _now()
@@ -440,9 +475,14 @@ async def _run_john(job_id: str, request: JohnRequest):
 
 
 @router.post("/john/run")
-async def start_john(request: JohnRequest):
+async def start_john(
+    request: JohnRequest,
+    current_user: User = Depends(require_credential_access),
+    db: Session = Depends(get_db),
+):
+    require_user_tool_permission(db, current_user, "John the Ripper")
     try:
-        _validate_john_request(request)
+        _validate_john_request(request, current_user.id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -451,6 +491,8 @@ async def start_john(request: JohnRequest):
     JOHN_JOBS[job_id] = {
         "job_id": job_id,
         "tool": "john",
+        "user_id": current_user.id,
+        "client_id": current_user.client_id,
         "status": "queued",
         "stage": "Queued",
         "progress": 0,
@@ -475,31 +517,18 @@ async def start_john(request: JohnRequest):
 
 
 @router.get("/john/{job_id}/progress")
-async def john_progress(job_id: str):
-    job = JOHN_JOBS.get(job_id)
-
-    if not job:
-        raise HTTPException(status_code=404, detail="John job not found")
-
-    return job
+async def john_progress(job_id: str, current_user: User = Depends(require_credential_access)):
+    return _owned_job(JOHN_JOBS, job_id, current_user)
 
 
 @router.get("/john/{job_id}/results")
-async def john_results(job_id: str):
-    job = JOHN_JOBS.get(job_id)
-
-    if not job:
-        raise HTTPException(status_code=404, detail="John job not found")
-
-    return job
+async def john_results(job_id: str, current_user: User = Depends(require_credential_access)):
+    return _owned_job(JOHN_JOBS, job_id, current_user)
 
 
 @router.post("/john/{job_id}/cancel")
-async def cancel_john(job_id: str):
-    job = JOHN_JOBS.get(job_id)
-
-    if not job:
-        raise HTTPException(status_code=404, detail="John job not found")
+async def cancel_john(job_id: str, current_user: User = Depends(require_credential_access)):
+    job = _owned_job(JOHN_JOBS, job_id, current_user)
 
     job["cancel_requested"] = True
 

@@ -8,6 +8,12 @@ import { useCallback as useAssetLoadCallback } from "react";
 import AccountProfile from "./AccountProfile";
 import AccountNotificationCenter from "./AccountNotificationCenter";
 import UserReports from "./UserReports";
+import { toolFailureRecord, toolFindingState } from "./toolFailure.mjs";
+import { userToolRestriction, credentialInputRequirement, combinedOutcomeStatus } from "./toolExecution.mjs";
+import { savedAssessmentIds, runtimeEvidence } from "./multiToolEvidence.mjs";
+import { severityDistribution, formatCvss, scoredCvss } from "./reportPresentation.mjs";
+import AdminOverviewHealth from "./components/AdminOverviewHealth";
+import { assessmentStatus, statusTone, overviewData } from "./adminOverview.mjs";
 import { loadReportAssessments } from "./reportAssessments.mjs";
 import PortScanner from "./PortScanner";
 import TestingScanHistory from "./TestingScanHistory";
@@ -968,6 +974,7 @@ const ADMIN_NAV = [
     icon: "⌂",
     items: [
       ["Security Overview", "dashboard"],
+      ["Assessment Monitoring", "assessments"],
       ["Environment Health", "admin-environment"],
       ["Security Posture", "admin-posture"],
       ["Risk Overview", "admin-risk"],
@@ -1216,16 +1223,17 @@ function AdminReferenceKpi({
   );
 }
 
-function AdminReferencePanel({ title, action, children, className = "" }) {
+function AdminReferencePanel({ title, action, onAction, children, className = "" }) {
   return (
     <section
       className={`overflow-hidden rounded-lg border border-white/10 bg-[#0b1014] ${className}`}
     >
       <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
         <h2 className="text-sm font-semibold text-white">{title}</h2>
-        {action && (
+        {action && onAction && (
           <button
             type="button"
+            onClick={onAction}
             className="text-[10px] font-medium text-red-400 transition hover:text-red-300"
           >
             {action} →
@@ -1237,8 +1245,9 @@ function AdminReferencePanel({ title, action, children, className = "" }) {
   );
 }
 
-function AdminReferenceStatus({ children, tone = "green" }) {
+function AdminReferenceStatus({ children, tone = "gray" }) {
   const classes = {
+    gray: "bg-white/5 text-gray-400 border-white/10",
     green: "bg-green-500/15 text-green-400 border-green-500/20",
     red: "bg-red-500/15 text-red-400 border-red-500/20",
     yellow: "bg-yellow-500/15 text-yellow-300 border-yellow-500/20",
@@ -1247,7 +1256,7 @@ function AdminReferenceStatus({ children, tone = "green" }) {
 
   return (
     <span
-      className={`inline-flex rounded-md border px-2 py-1 text-[9px] font-semibold ${classes[tone] || classes.green}`}
+      className={`inline-flex rounded-md border px-2 py-1 text-[9px] font-semibold ${classes[tone] || classes.gray}`}
     >
       {children}
     </span>
@@ -1266,7 +1275,7 @@ function AdminReferenceBars({ values }) {
             <div
               className="w-full rounded-t-sm bg-red-500/85 transition hover:bg-red-400"
               style={{
-                height: `${Math.max((Number(item.value) / max) * 100, 4)}%`,
+                height: `${Math.max((Number(item.value) / max) * 100, 0)}%`,
               }}
             />
           </div>
@@ -1279,170 +1288,51 @@ function AdminReferenceBars({ values }) {
   );
 }
 
-function AdminReferenceDonut({ value, label = "Total" }) {
-  const numeric = Number(value) || 0;
-  const degrees = Math.min(Math.max(numeric, 0), 100) * 3.6;
-
-  return (
-    <div className="flex items-center justify-center p-5">
-      <div
-        className="relative flex h-36 w-36 items-center justify-center rounded-full"
-        style={{
-          background: `conic-gradient(#ef3340 0deg ${degrees}deg, #27313a ${degrees}deg 360deg)`,
-        }}
-      >
-        <div className="flex h-24 w-24 flex-col items-center justify-center rounded-full bg-[#0b1014]">
-          <span className="text-2xl font-bold text-white">{numeric}</span>
-          <span className="text-[10px] text-gray-500">{label}</span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function AdminReferenceActivityChart({ assessments }) {
-  const total = Math.max(assessments.length, 1);
-  const points = Array.from({ length: 18 }, (_, index) => {
-    const wave = Math.sin(index * 0.85) * 0.28 + 0.62;
-    return Math.max(6, Math.round(total * wave));
+function AdminReferenceDonut({ value, label = "Total", segments = [] }) {
+  let angle = 0;
+  const stops = segments.filter(item => item.value > 0).map(item => {
+    const from = angle;
+    angle += value ? item.value / value * 360 : 0;
+    return `${item.color} ${from}deg ${angle}deg`;
   });
-
-  const max = Math.max(...points, 10);
-  const width = 720;
-  const height = 210;
-
-  const makePoints = (factor, offset) =>
-    points
-      .map((value, index) => {
-        const x = (index / (points.length - 1)) * width;
-        const y =
-          height -
-          Math.min((value * factor + offset) / max, 1) * (height - 25);
-        return `${x},${y}`;
-      })
-      .join(" ");
-
-  return (
-    <div className="p-4">
-      <div className="mb-3 flex flex-wrap items-center gap-4 text-[10px] text-gray-400">
-        <span className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-red-500" />
-          Total Assessments
-        </span>
-        <span className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-orange-500" />
-          VAPT
-        </span>
-        <span className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-yellow-400" />
-          QA Testing
-        </span>
-      </div>
-
-      <div className="overflow-hidden">
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          className="h-52 w-full"
-          preserveAspectRatio="none"
-        >
-          {[0, 1, 2, 3, 4].map((line) => {
-            const y = 20 + line * ((height - 35) / 4);
-            return (
-              <line
-                key={line}
-                x1="0"
-                y1={y}
-                x2={width}
-                y2={y}
-                stroke="rgba(255,255,255,0.07)"
-                strokeWidth="1"
-              />
-            );
-          })}
-
-          <polyline
-            fill="none"
-            stroke="#ef3340"
-            strokeWidth="3"
-            points={makePoints(1, 0)}
-          />
-          <polyline
-            fill="none"
-            stroke="#f97316"
-            strokeWidth="2.5"
-            points={makePoints(0.58, 0)}
-          />
-          <polyline
-            fill="none"
-            stroke="#facc15"
-            strokeWidth="2"
-            points={makePoints(0.28, 0)}
-          />
-        </svg>
-      </div>
-
-      <div className="mt-1 flex justify-between px-1 text-[9px] text-gray-600">
-        {["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"].map((time) => (
-          <span key={time}>{time}</span>
-        ))}
+  return <div className="flex items-center justify-center p-5">
+    <div className="flex h-36 w-36 items-center justify-center rounded-full"
+      style={{background: stops.length ? `conic-gradient(${stops.join(", ")})` : "#27313a"}}>
+      <div className="flex h-24 w-24 flex-col items-center justify-center rounded-full bg-[#0b1014]">
+        <span className="text-2xl font-bold text-white">{value}</span>
+        <span className="text-[10px] text-gray-500">{label}</span>
       </div>
     </div>
-  );
+  </div>;
 }
 
-function AdminReferenceTargetMap({ users, assessments }) {
-  const targetCount = assessments.length || users.length || 0;
-
-  return (
-    <div className="relative h-52 overflow-hidden p-4">
-      <div
-        className="absolute inset-4 rounded-md opacity-70"
-        style={{
-          backgroundImage:
-            "radial-gradient(circle at 18% 38%, rgba(239,51,64,.95) 0 3px, transparent 4px), radial-gradient(circle at 42% 30%, rgba(239,51,64,.95) 0 3px, transparent 4px), radial-gradient(circle at 64% 45%, rgba(239,51,64,.95) 0 3px, transparent 4px), radial-gradient(circle at 78% 28%, rgba(239,51,64,.95) 0 3px, transparent 4px), linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px)",
-          backgroundSize: "100% 100%, 100% 100%, 100% 100%, 100% 100%, 32px 32px, 32px 32px",
-        }}
-      />
-
-      <svg
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-        className="absolute inset-4 h-[calc(100%-2rem)] w-[calc(100%-2rem)]"
-      >
-        <path
-          d="M18 38 Q30 12 42 30 T64 45 T78 28"
-          fill="none"
-          stroke="#ef3340"
-          strokeWidth="1.5"
-          strokeDasharray="5 5"
-          opacity="0.8"
-        />
-        <path
-          d="M18 38 Q38 52 64 45"
-          fill="none"
-          stroke="#ef3340"
-          strokeWidth="1"
-          opacity="0.45"
-        />
-      </svg>
-
-      <div className="absolute bottom-4 left-4 rounded-md border border-white/10 bg-black/60 px-3 py-2">
-        <p className="text-[9px] uppercase tracking-wider text-gray-500">
-          Active targets
-        </p>
-        <p className="mt-1 text-lg font-bold text-white">{targetCount}</p>
-      </div>
-
-      <div className="absolute right-4 top-4 text-right">
-        <p className="text-[9px] uppercase tracking-wider text-gray-500">
-          Target Activity
-        </p>
-        <p className="mt-1 text-xs font-semibold text-red-400">
-          ● Monitoring
-        </p>
-      </div>
+function AdminReferenceActivityChart({ bins, undated }) {
+  const max = Math.max(1, ...bins.map(item => item.total));
+  return <div className="p-4">
+    <p className="mb-3 text-xs text-gray-400">Assessment records created in each interval. Hover a bar for its timestamp and counts.</p>
+    <div className="flex h-48 items-end gap-2" aria-label="Recorded assessment creation activity">
+      {bins.map(item => <div key={item.at} className="flex h-full min-w-0 flex-1 flex-col justify-end gap-1"
+        title={`${new Date(item.at).toLocaleString()}: ${item.total} total, ${item.vapt} VAPT, ${item.qa} QA`}>
+        <span className="text-center text-[10px] text-gray-400">{item.total}</span>
+        <div className="bg-red-500" style={{height: `${item.total / max * 80}%`}} />
+      </div>)}
     </div>
-  );
+    <div className="mt-3 flex justify-between text-[10px] text-gray-500">
+      <span>{new Date(bins[0].at).toLocaleString()}</span><span>{new Date(bins[bins.length - 1].at).toLocaleString()}</span>
+    </div>
+    {undated > 0 && <p className="mt-3 text-xs text-gray-500">{undated} record(s) have missing or future creation timestamps and are excluded from activity bars.</p>}
+  </div>;
+}
+
+function AdminReferenceTargetMap({ targets }) {
+  return <div className="space-y-3 p-4">
+    <p className="text-xs text-gray-400">{targets.length} distinct recorded targets in the selected period.</p>
+    <ul className="max-h-40 space-y-2 overflow-y-auto text-xs text-gray-300">
+      {targets.slice(0, 8).map(target => <li key={target} className="break-all">{target}</li>)}
+    </ul>
+    {!targets.length && <p className="text-xs text-gray-500">No recorded targets in this period.</p>}
+    <p className="text-[10px] text-gray-500">Saved assessment targets; current availability is not measured here.</p>
+  </div>;
 }
 
 function AdminRolesManagement({ onBack, onNavigate }) {
@@ -3702,6 +3592,8 @@ function AdminNotificationCenter() {
 
 function AdminDashboard({ onLogout }) {
   const [dashboard, setDashboard] = useState(null);
+  const [assessmentRange, setAssessmentRange] = useState("all");
+  const [dashboardRefresh, setDashboardRefresh] = useState(0);
   const [users, setUsers] = useState([]);
   const [assessments, setAssessments] = useState([]);
   const [assessmentLoading, setAssessmentLoading] = useState(false);
@@ -3729,7 +3621,10 @@ function AdminDashboard({ onLogout }) {
   });
 
   useEffect(() => {
+    const controller = new AbortController();
     const loadDashboard = async () => {
+      setLoading(true);
+      setError("");
       try {
         const token = localStorage.getItem("token");
 
@@ -3738,6 +3633,7 @@ function AdminDashboard({ onLogout }) {
         }
 
         const config = {
+          signal: controller.signal,
           headers: {
             Authorization: `Bearer ${token}`,
           },
@@ -3748,6 +3644,7 @@ function AdminDashboard({ onLogout }) {
           config
         );
 
+        if (controller.signal.aborted) return;
         setDashboard(dashboardResponse.data);
 
         const usersResponse = await axios.get(
@@ -3755,6 +3652,7 @@ function AdminDashboard({ onLogout }) {
           config
         );
 
+        if (controller.signal.aborted) return;
         setUsers(usersResponse.data.users || []);
 
         setAssessmentLoading(true);
@@ -3766,8 +3664,11 @@ function AdminDashboard({ onLogout }) {
             config
           );
 
-          setAssessments(assessmentsResponse.data.assessments || []);
+          if (controller.signal.aborted) return;
+        setAssessments(assessmentsResponse.data.assessments || []);
         } catch (assessmentErr) {
+          if (controller.signal.aborted) return;
+          setAssessments([]);
           console.error("Unable to load assessments:", assessmentErr);
 
           if (assessmentErr.response?.data?.detail) {
@@ -3790,10 +3691,12 @@ function AdminDashboard({ onLogout }) {
             config
           );
 
-          setSupportTickets(
+          if (controller.signal.aborted) return;
+        setSupportTickets(
             Array.isArray(ticketResponse.data) ? ticketResponse.data : []
           );
         } catch (ticketErr) {
+          if (controller.signal.aborted) return;
           console.error("Unable to load support tickets:", ticketErr);
 
           if (ticketErr.response?.data?.detail) {
@@ -3805,6 +3708,7 @@ function AdminDashboard({ onLogout }) {
           setSupportTicketLoading(false);
         }
       } catch (err) {
+          if (controller.signal.aborted) return;
         console.error(err);
 
         if (err.response?.status === 401) {
@@ -3815,31 +3719,29 @@ function AdminDashboard({ onLogout }) {
           setError("Unable to load administrator data.");
         }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
 
     loadDashboard();
-  }, []);
+    return () => controller.abort();
+  }, [dashboardRefresh]);
 
   const totalUsers = dashboard?.total_users ?? users.length ?? 0;
 
-  const activeAssessments = assessments.filter((item) => {
-    const status = String(item.status || "").toLowerCase();
-    return ["running", "queued", "pending", "in_progress", "active"].includes(
-      status
-    );
-  }).length;
-
-  const completedAssessments = assessments.filter((item) => {
-    const status = String(item.status || "").toLowerCase();
-    return ["completed", "complete", "success"].includes(status);
-  }).length;
-
-  const failedAssessments = assessments.filter((item) => {
-    const status = String(item.status || "").toLowerCase();
-    return ["failed", "error"].includes(status);
-  }).length;
+  const overview = overviewData(assessments, assessmentRange);
+  const completedAssessments = overview.counts.completed || 0;
+  const activeAssessments = overview.active;
+  const failedAssessments = (overview.counts.failed || 0) + (overview.counts.timeout || 0);
+  const distribution = [
+    {label: "Completed", value: completedAssessments, color: "#22c55e"},
+    {label: "With warnings", value: overview.counts.completed_with_errors || 0, color: "#facc15"},
+    {label: "Active", value: activeAssessments, color: "#3b82f6"},
+    {label: "Failed / timed out", value: failedAssessments, color: "#ef3340"},
+    {label: "Cancelled", value: overview.counts.cancelled || 0, color: "#a855f7"},
+    {label: "Unavailable", value: overview.counts.not_available || 0, color: "#f97316"},
+    {label: "Unknown", value: overview.counts.unknown || 0, color: "#6b7280"},
+  ];
 
   const refreshSupportTickets = async () => {
     const token = localStorage.getItem("token");
@@ -3916,23 +3818,27 @@ function AdminDashboard({ onLogout }) {
                 <p className="text-[10px] text-gray-400">
                   {new Date().toLocaleDateString()}
                 </p>
-                <p className="text-[9px] text-gray-600">IST</p>
+                <p className="text-[9px] text-gray-600">Local time</p>
               </div>
 
               <select
                 className="rounded-md border border-white/10 bg-[#0c1217] px-3 py-2 text-[10px] text-gray-300 outline-none focus:border-red-500/40"
-                defaultValue="24h"
+                value={assessmentRange}
+                onChange={(event) => setAssessmentRange(event.target.value)}
               >
-                <option value="24h">Last 24 hours</option>
-                <option value="7d">Last 7 days</option>
-                <option value="30d">Last 30 days</option>
+                <option value="all">All saved assessments</option>
+                <option value="24h">Created in last 24 hours</option>
+                <option value="7d">Created in last 7 days</option>
+                <option value="30d">Created in last 30 days</option>
               </select>
+              <button type="button" disabled={loading} onClick={() => setDashboardRefresh(value => value + 1)}
+                className="rounded border border-white/10 px-3 py-2 text-xs text-gray-300 disabled:opacity-40">Refresh overview</button>
             </div>
           </div>
 
-          {error && (
-            <div className="mb-5 rounded-md border border-red-500/25 bg-red-500/10 px-4 py-3 text-xs text-red-400">
-              {error}
+          {(error || assessmentError) && (
+            <div role="alert" className="mb-5 rounded-md border border-red-500/25 bg-red-500/10 px-4 py-3 text-xs text-red-400">
+              {error || assessmentError}
             </div>
           )}
 
@@ -3948,17 +3854,17 @@ function AdminDashboard({ onLogout }) {
             <AdminReferenceKpi
               icon="▤"
               title="Total Assessments"
-              value={assessmentLoading ? "—" : assessments.length}
+              value={assessmentLoading || assessmentError || error ? "—" : overview.rows.length}
               change=""
-              subtitle="User security assessments"
+              subtitle="Assessments in selected creation period"
             />
 
             <AdminReferenceKpi
               icon="◉"
               title="Active Assessments"
-              value={assessmentLoading ? "—" : activeAssessments}
+              value={assessmentLoading || assessmentError || error ? "—" : activeAssessments}
               change=""
-              subtitle={`${completedAssessments} completed • ${failedAssessments} failed`}
+              subtitle={`${completedAssessments} completed • ${overview.counts.completed_with_errors || 0} with warnings • ${failedAssessments} failed`}
             />
 
             <AdminReferenceKpi
@@ -3966,13 +3872,13 @@ function AdminDashboard({ onLogout }) {
               title="VAPT Findings"
               value={dashboard?.total_findings ?? dashboard?.vapt_findings ?? "—"}
               change=""
-              subtitle="Findings reported by the platform"
+              subtitle="All persisted platform findings"
             />
 
             <AdminReferenceKpi
               icon="↗"
               title="Security Posture"
-              value={dashboard?.security_posture ?? "—"}
+              value={dashboard?.security_posture ?? "Not measured"}
               change=""
               subtitle="Current platform posture"
               tone="green"
@@ -3984,124 +3890,46 @@ function AdminDashboard({ onLogout }) {
               title="Assessment Activity"
               className="xl:col-span-3"
             >
-              <AdminReferenceActivityChart assessments={assessments} />
+              {assessmentError || error ? <p className="p-4 text-xs text-red-400">Assessment activity unavailable.</p> :
+                <AdminReferenceActivityChart bins={overview.bins} undated={overview.undated} />}
             </AdminReferencePanel>
 
             <AdminReferencePanel
-              title="Target Activity"
+              title="Recorded Targets"
               className="xl:col-span-2"
               action="View All"
             >
-              <AdminReferenceTargetMap
-                users={users}
-                assessments={assessments}
-              />
+              {assessmentError || error ? <p className="p-4 text-xs text-red-400">Target records unavailable.</p> :
+                <AdminReferenceTargetMap targets={overview.targets} />}
             </AdminReferencePanel>
           </div>
 
           <div className="mt-4 grid gap-4 lg:grid-cols-3">
             <AdminReferencePanel title="Assessment Distribution">
+              {assessmentError || error ? <p className="p-4 text-xs text-red-400">Assessment counts unavailable.</p> :
               <div className="flex items-center gap-2 p-4">
-                <AdminReferenceDonut
-                  value={assessments.length}
-                  label="Assessments"
-                />
+                <AdminReferenceDonut value={overview.rows.length} label="Assessments" segments={distribution} />
                 <div className="flex-1 space-y-3">
-                  <div className="flex items-center justify-between text-[10px]">
-                    <span className="flex items-center gap-2 text-gray-400">
-                      <span className="h-2 w-2 rounded-full bg-red-500" />
-                      Completed
-                    </span>
-                    <span className="text-white">{completedAssessments}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-[10px]">
-                    <span className="flex items-center gap-2 text-gray-400">
-                      <span className="h-2 w-2 rounded-full bg-yellow-400" />
-                      Running
-                    </span>
-                    <span className="text-white">{activeAssessments}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-[10px]">
-                    <span className="flex items-center gap-2 text-gray-400">
-                      <span className="h-2 w-2 rounded-full bg-gray-500" />
-                      Failed
-                    </span>
-                    <span className="text-white">{failedAssessments}</span>
-                  </div>
+                  {distribution.map(item => <div key={item.label} className="flex justify-between gap-2 text-[10px] text-gray-400">
+                    <span>{item.label}</span><span className="text-white">{item.value}</span>
+                  </div>)}
                 </div>
-              </div>
+              </div>}
             </AdminReferencePanel>
-
-            <AdminReferencePanel title="Assessments by Type">
-              <AdminReferenceBars
-                values={[
-                  {
-                    label: "VAPT",
-                    value: assessments.filter(
-                      (a) => String(a.type || "").toLowerCase() === "vapt"
-                    ).length,
-                  },
-                  {
-                    label: "QA",
-                    value: assessments.filter(
-                      (a) => String(a.type || "").toLowerCase().includes("qa")
-                    ).length,
-                  },
-                  {
-                    label: "Network",
-                    value: assessments.filter(
-                      (a) =>
-                        String(a.type || "").toLowerCase().includes("network")
-                    ).length,
-                  },
-                  {
-                    label: "Web",
-                    value: assessments.filter(
-                      (a) =>
-                        String(a.type || "").toLowerCase().includes("web")
-                    ).length,
-                  },
-                  {
-                    label: "API",
-                    value: assessments.filter(
-                      (a) =>
-                        String(a.type || "").toLowerCase().includes("api")
-                    ).length,
-                  },
-                ]}
-              />
+            <AdminReferencePanel title="Recorded Workflows">
+              {assessmentError || error ? <p className="p-4 text-xs text-red-400">Workflow counts unavailable.</p> :
+                <AdminReferenceBars values={overview.workflows} />}
+              <p className="px-4 pb-4 text-[10px] text-gray-500">A record can include more than one workflow.</p>
             </AdminReferencePanel>
-
-            <AdminReferencePanel title="Platform Health" action="View System">
-              <div className="flex items-center gap-2 p-4">
-                <AdminReferenceDonut value={100} label="Operational" />
-                <div className="flex-1 space-y-3">
-                  {[
-                    ["Backend API", "Operational"],
-                    ["Database", "Connected"],
-                    ["Authentication", "Operational"],
-                    ["Security Engine", "Ready"],
-                  ].map(([name, status]) => (
-                    <div
-                      key={name}
-                      className="flex items-center justify-between gap-2 text-[10px]"
-                    >
-                      <span className="flex items-center gap-2 text-gray-400">
-                        <span className="h-2 w-2 rounded-full bg-green-500" />
-                        {name}
-                      </span>
-                      <span className="text-green-400">{status}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            <AdminReferencePanel title="Platform Health" action="View System" onAction={() => handleAdminSelect("admin-system-health")}>
+              <AdminOverviewHealth apiUrl={API_URL} />
             </AdminReferencePanel>
           </div>
 
           <div className="mt-4 grid gap-4 lg:grid-cols-3">
             <AdminReferencePanel
               title="Recent Assessments"
-              action="View All"
+              action="View All" onAction={() => handleAdminSelect("assessments")}
               className="lg:col-span-1"
             >
               <div className="overflow-x-auto">
@@ -4114,7 +3942,7 @@ function AdminDashboard({ onLogout }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {assessments.slice(0, 5).map((item, index) => (
+                    {overview.rows.slice(0, 5).map((item, index) => (
                       <tr
                         key={item.id || item.assessment_id || index}
                         className="border-b border-white/5 last:border-0"
@@ -4127,23 +3955,15 @@ function AdminDashboard({ onLogout }) {
                         </td>
                         <td className="px-4 py-3">
                           <AdminReferenceStatus
-                            tone={
-                              String(item.status || "").toLowerCase() ===
-                              "failed"
-                                ? "red"
-                                : String(item.status || "").toLowerCase() ===
-                                  "running"
-                                ? "blue"
-                                : "green"
-                            }
+                            tone={statusTone(assessmentStatus(item))}
                           >
-                            {item.status || "Unknown"}
+                            {assessmentStatus(item).replaceAll("_", " ")}
                           </AdminReferenceStatus>
                         </td>
                       </tr>
                     ))}
 
-                    {!assessmentLoading && assessments.length === 0 && (
+                    {!assessmentLoading && overview.rows.length === 0 && (
                       <tr>
                         <td
                           colSpan="3"
@@ -4159,8 +3979,8 @@ function AdminDashboard({ onLogout }) {
             </AdminReferencePanel>
 
             <AdminReferencePanel
-              title="Recent Users"
-              action="View All"
+              title="Platform Users"
+              action="View All" onAction={() => handleAdminSelect("users")}
               className="lg:col-span-1"
             >
               <div className="overflow-x-auto">
@@ -4169,7 +3989,7 @@ function AdminDashboard({ onLogout }) {
                     <tr className="border-b border-white/10 text-[9px] uppercase tracking-wider text-gray-600">
                       <th className="px-4 py-3">User</th>
                       <th className="px-4 py-3">Role</th>
-                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Record</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -4193,9 +4013,9 @@ function AdminDashboard({ onLogout }) {
                         </td>
                         <td className="px-4 py-3">
                           <AdminReferenceStatus
-                            tone={user.is_active === false ? "red" : "green"}
+                            tone="blue"
                           >
-                            {user.is_active === false ? "Inactive" : "Active"}
+                            Registered
                           </AdminReferenceStatus>
                         </td>
                       </tr>
@@ -4216,16 +4036,14 @@ function AdminDashboard({ onLogout }) {
               </div>
             </AdminReferencePanel>
 
-            <AdminReferencePanel title="Admin Activity" action="View Audit">
+            <AdminReferencePanel title="Workspace Links" action="View Audit" onAction={() => handleAdminSelect("admin-admin-activity")}>
               <div className="divide-y divide-white/5">
                 <div className="px-4 py-3">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] text-gray-300">
                       User management
                     </span>
-                    <span className="text-[9px] text-green-400">
-                      Active
-                    </span>
+                    <button type="button" className="text-[9px] text-red-400" onClick={() => handleAdminSelect("users")}>Open</button>
                   </div>
                   <p className="mt-1 text-[9px] text-gray-600">
                     Administrative workspace
@@ -4237,9 +4055,7 @@ function AdminDashboard({ onLogout }) {
                     <span className="text-[10px] text-gray-300">
                       Assessment monitoring
                     </span>
-                    <span className="text-[9px] text-green-400">
-                      Active
-                    </span>
+                    <button type="button" className="text-[9px] text-red-400" onClick={() => handleAdminSelect("assessments")}>Open</button>
                   </div>
                   <p className="mt-1 text-[9px] text-gray-600">
                     User security assessments
@@ -4252,7 +4068,7 @@ function AdminDashboard({ onLogout }) {
                       Support tickets
                     </span>
                     <span className="text-[9px] text-gray-400">
-                      {supportTickets.length}
+                      {supportTicketLoading || supportTicketError ? "—" : supportTickets.length}
                     </span>
                   </div>
                   <p className="mt-1 text-[9px] text-gray-600">
@@ -4747,7 +4563,7 @@ function AdminDashboard({ onLogout }) {
             <div className="flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-green-500 shadow-[0_0_8px_rgba(34,197,94,0.5)]" />
               <span className="text-[9px] text-gray-500">
-                Platform operational
+                Signed-in workspace
               </span>
             </div>
             <p className="mt-2 text-[9px] text-gray-700">
@@ -9775,7 +9591,7 @@ function UserDashboard({ onLogout }) {
             <div className="mt-3 flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-green-500"></span>
               <span className="text-xs text-gray-400">
-                All systems operational
+                Signed-in workspace
               </span>
             </div>
           </div>
@@ -18684,6 +18500,7 @@ function VAPTTesting({
   // Unified VAPT run coordinator.
   // Existing Nmap/Nikto/Nuclei job state remains untouched.
   const [vaptRunId, setVaptRunId] = useState(null);
+  const [vaptRunStartedAt, setVaptRunStartedAt] = useState(null);
   const [vaptRunTools, setVaptRunTools] = useState([]);
   const [vaptRunResults, setVaptRunResults] = useState({});
   const [vaptRunRedirected, setVaptRunRedirected] = useState(false);
@@ -18927,7 +18744,7 @@ function VAPTTesting({
     VAPT_TOOL_GROUPS[0];
 
   const isToolAllowed = (tool) => {
-    if (!tool) return false;
+    if (!tool || userToolRestriction(tool.id)) return false;
 
     const permissionNames = [
       tool.permission_name,
@@ -20261,6 +20078,10 @@ function VAPTTesting({
     }
 
     if (terminalFailure) {
+      setVaptRunResults(current => ({...current, nuclei: {
+        ...normalizedResult,
+        ...toolFailureRecord({message: job?.error || result?.errors?.[0]}, {tool: "nuclei", jobId: job?.job_id || nucleiJobId, phase: "execution"}),
+      }}));
       setNucleiProgress(100);
       setNucleiStage("Failed");
       setToolStatuses((current) => ({
@@ -20344,6 +20165,7 @@ function VAPTTesting({
           err
         );
 
+        setVaptRunResults(current => ({...current, nuclei: toolFailureRecord(err, {tool: "nuclei", jobId: nucleiJobId, phase: "progress"})}));
         if (err.response?.status === 404) {
           setNucleiStage("Job not found or expired");
           setToolStatuses((current) => ({
@@ -20351,7 +20173,7 @@ function VAPTTesting({
             nuclei: "Failed",
           }));
           setMessage(
-            "The Nuclei job is no longer available. Start a new scan."
+            "The Nuclei job is unavailable. Ask the administrator to inspect the existing job before retrying."
           );
           setStatus("Failed");
           setLoading(false);
@@ -20500,6 +20322,7 @@ function VAPTTesting({
         if (err.response?.status === 409) return;
 
         console.error("OWASP ZAP results error:", err);
+        setVaptRunResults(current => ({...current, ["owasp-zap"]: toolFailureRecord(err, {tool: "owasp-zap", jobId: zapScanId, phase: "results"})}));
         setToolStatuses((current) => ({
           ...current,
           "owasp-zap": "Failed",
@@ -20539,6 +20362,10 @@ function VAPTTesting({
         setZapStage(job?.stage || (progress >= 100 ? "Finishing" : "Running active scan"));
 
         if (state === "failed" || state === "error") {
+          setVaptRunResults(current => ({...current, ["owasp-zap"]: {
+            ...(job?.result || {}),
+            ...toolFailureRecord({message: job?.error}, {tool: "owasp-zap", jobId: zapScanId, phase: "execution"}),
+          }}));
           setToolStatuses((current) => ({
             ...current,
             "owasp-zap": "Failed",
@@ -20566,6 +20393,10 @@ function VAPTTesting({
 
         console.error("OWASP ZAP progress error:", err);
 
+        if ([401, 404].includes(err.response?.status)) {
+          setVaptRunResults(current => ({...current, ["owasp-zap"]: toolFailureRecord(err, {tool: "owasp-zap", jobId: zapScanId, phase: "progress"})}));
+        }
+
         if (err.response?.status === 401) {
           localStorage.removeItem("token");
           setToolStatuses((current) => ({
@@ -20585,7 +20416,7 @@ function VAPTTesting({
           }));
           setZapStage("Scan job not found");
           setStatus("Failed");
-          setMessage("The OWASP ZAP scan is no longer available. Start a new scan.");
+          setMessage("The OWASP ZAP job is unavailable. Ask the administrator to inspect the existing job before retrying.");
           setLoading(false);
           setZapScanId(null);
           if (intervalId !== null) window.clearInterval(intervalId);
@@ -20638,7 +20469,7 @@ function VAPTTesting({
       ));
       const started = outcomes.some(outcome =>
         !["unknown", "selected", "input_required", "not_started"].includes(outcome.status));
-      if (!started) return;
+      if (!started && !outcomes.every(outcome => outcome.status === "input_required")) return;
       const specialized = ["nmap", "nikto", "nuclei", "masscan", "owasp-zap", "hping3",
         "wireshark", "tshark", "snort", "hydra", "john"];
       const allFinished = vaptRunTools.every((toolId, index) => {
@@ -20657,8 +20488,7 @@ function VAPTTesting({
       const failedCount = outcomes.filter(outcome =>
         ["failed", "timeout", "not_available", "cancelled"].includes(outcome.status)).length;
       const inputCount = outcomes.filter(outcome => outcome.status === "input_required").length;
-      const status = completedCount === outcomes.length ? "completed"
-        : failedCount === outcomes.length ? "failed" : "completed_with_errors";
+      const status = combinedOutcomeStatus(outcomes);
       setStatus(getToolOutcome({ status }).label);
       setMessage(`Multi-tool VAPT finished: ${completedCount} completed, ${warningCount} with warnings, ${
         failedCount
@@ -20668,6 +20498,8 @@ function VAPTTesting({
         tools: vaptRunTools, results: vaptRunResults,
         tool_statuses: Object.fromEntries(vaptRunTools.map((toolId, index) => [toolId, outcomes[index].label])),
         generated_at: new Date().toISOString(),
+        ui_run_id: vaptRunId,
+        execution: { browser_elapsed_seconds: vaptRunStartedAt !== null ? Math.max(0, (Date.now() - vaptRunStartedAt) / 1000) : null },
       };
       setScanResult(unifiedResult);
       if (typeof onViewMultiToolResults === "function") onViewMultiToolResults(unifiedResult);
@@ -20675,8 +20507,14 @@ function VAPTTesting({
     return () => window.clearInterval(timer);
   }, [
     vaptRunId, vaptRunTools, vaptRunResults, genericToolJobs, toolStatuses,
-    vaptRunRedirected, targetUrl,
+    vaptRunRedirected, targetUrl, vaptRunStartedAt,
   ]);
+
+  const markToolInputRequired = (toolId) => {
+    const message = credentialInputRequirement(toolId);
+    setToolStatuses(current => ({ ...current, [toolId]: "Input Required" }));
+    setVaptRunResults(current => ({ ...current, [toolId]: { tool: toolId, status: "input_required", message } }));
+  };
 
   const handlePrepareTools = async () => {
     if (selectedTools.length === 0) {
@@ -20684,6 +20522,12 @@ function VAPTTesting({
       return;
     }
 
+    const restrictedTool = selectedTools.find(toolId => userToolRestriction(toolId));
+    if (restrictedTool) {
+      setLoading(false);
+      setMessage(userToolRestriction(restrictedTool));
+      return;
+    }
     const cleanTarget = targetUrl.trim();
     if (!cleanTarget) {
       setMessage("Enter an authorized target before running tools.");
@@ -20728,6 +20572,7 @@ function VAPTTesting({
     // Existing individual tool jobs continue to use their existing workflows.
     const newVaptRunId = `vapt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     setVaptRunId(newVaptRunId);
+    setVaptRunStartedAt(Date.now());
     setVaptRunTools(selectedTools);
     setVaptRunResults({});
     setVaptRunRedirected(false);
@@ -20883,6 +20728,7 @@ function VAPTTesting({
         startedCount += 1;
       } catch (err) {
         console.error("Nuclei execution error:", err);
+        setVaptRunResults(current => ({...current, ["nuclei"]: toolFailureRecord(err, {tool: "nuclei", jobId: null, phase: "start"})}));
 
         failedCount += 1;
 
@@ -21058,163 +20904,21 @@ function VAPTTesting({
       }
     }
 
-    // ==================================================
-    // HYDRA REAL-TIME CREDENTIAL TEST
-    // ==================================================
-    if (selectedTools.includes("hydra")) {
-      try {
-        setHydraProgress(0);
-        setHydraStage("Starting Hydra credential test");
+    // This form has no approved credential inputs. Never submit placeholder
+    // account names or backend file paths to a credential-testing endpoint.
+    for (const toolId of ["hydra", "john"]) {
+      if (!selectedTools.includes(toolId)) continue;
+      markToolInputRequired(toolId);
+      if (toolId === "hydra") {
+        setHydraJobId(null);
         setHydraResult(null);
-
-        setToolStatuses((current) => ({
-          ...current,
-          hydra: "Queued",
-        }));
-
-        const hydraResponse = await axios.post(
-          `${API_URL}/vapt/credential/hydra/run`,
-          {
-            target: /^https?:\/\//i.test(cleanTarget)
-              ? cleanTarget
-              : parsedUrl.hostname,
-            service: /^https?:\/\//i.test(cleanTarget)
-              ? "http-get"
-              : "ssh",
-            username: "hydratest",
-            password_list: "/tmp/hydra-passwords.txt",
-            port: /^https?:\/\//i.test(cleanTarget)
-              ? (parsedUrl.port
-                  ? Number(parsedUrl.port)
-                  : parsedUrl.protocol === "https:"
-                    ? 443
-                    : 80)
-              : 22,
-          },
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "Content-Type": "application/json",
-            },
-          }
-        );
-
-        const jobId = hydraResponse.data?.job_id;
-
-        if (!jobId) {
-          throw new Error("The backend did not return a Hydra job ID.");
-        }
-
-        setHydraJobId(String(jobId));
-
-        setToolStatuses((current) => ({
-          ...current,
-          hydra: "Running",
-        }));
-
-        setHydraStage("Hydra credential test running");
-        startedCount += 1;
-      } catch (err) {
-        console.error("Hydra execution error:", err);
-
-        failedCount += 1;
-
-        setToolStatuses((current) => ({
-          ...current,
-          hydra: "Failed",
-        }));
-
-        setHydraStage("Failed to start");
-
-        if (err.response?.status === 401) {
-          localStorage.removeItem("token");
-          setMessage("Your session has expired. Please login again.");
-        } else if (err.response?.data?.detail) {
-          const detail = err.response.data.detail;
-          setMessage(
-            typeof detail === "string"
-              ? detail
-              : JSON.stringify(detail)
-          );
-        } else {
-          setMessage(
-            err.message || "Unable to start the Hydra credential test."
-          );
-        }
-      }
-    }
-
-    // ==================================================
-    // JOHN THE RIPPER REAL-TIME HASH AUDIT
-    // ==================================================
-    if (selectedTools.includes("john")) {
-      try {
-        setJohnProgress(0);
-        setJohnStage("Starting John the Ripper");
+        setHydraProgress(0);
+        setHydraStage("Input Required");
+      } else {
+        setJohnJobId(null);
         setJohnResult(null);
-
-        setToolStatuses((current) => ({
-          ...current,
-          john: "Queued",
-        }));
-
-        const johnResponse = await axios.post(
-          `${API_URL}/vapt/credential/john/run`,
-          {
-            hash_file: "/tmp/soc-john-hashes.txt",
-            wordlist: "/tmp/hydra-passwords.txt",
-            format: "Raw-MD5",
-          },
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "Content-Type": "application/json",
-            },
-          }
-        );
-
-        const jobId = johnResponse.data?.job_id;
-
-        if (!jobId) {
-          throw new Error("The backend did not return a John job ID.");
-        }
-
-        setJohnJobId(String(jobId));
-
-        setToolStatuses((current) => ({
-          ...current,
-          john: "Running",
-        }));
-
-        setJohnStage("John the Ripper audit running");
-        startedCount += 1;
-      } catch (err) {
-        console.error("John execution error:", err);
-
-        failedCount += 1;
-
-        setToolStatuses((current) => ({
-          ...current,
-          john: "Failed",
-        }));
-
-        setJohnStage("Failed to start");
-
-        if (err.response?.status === 401) {
-          localStorage.removeItem("token");
-          setMessage("Your session has expired. Please login again.");
-        } else if (err.response?.data?.detail) {
-          const detail = err.response.data.detail;
-          setMessage(
-            typeof detail === "string"
-              ? detail
-              : JSON.stringify(detail)
-          );
-        } else {
-          setMessage(
-            err.message || "Unable to start the John the Ripper audit."
-          );
-        }
+        setJohnProgress(0);
+        setJohnStage("Input Required");
       }
     }
 
@@ -21628,6 +21332,7 @@ function VAPTTesting({
         startedCount += 1;
       } catch (err) {
         console.error("OWASP ZAP execution error:", err);
+        setVaptRunResults(current => ({...current, ["owasp-zap"]: toolFailureRecord(err, {tool: "owasp-zap", jobId: null, phase: "start"})}));
 
         failedCount += 1;
         setToolStatuses((current) => ({
@@ -21838,6 +21543,10 @@ function VAPTTesting({
     } else if (failedCount > 0) {
       setLoading(false);
       setStatus("Failed");
+    } else {
+      setLoading(false);
+      setStatus("Input Required");
+      setMessage(selectedTools.map(credentialInputRequirement).filter(Boolean).join(" ") || "No tool was started. Review the required inputs.");
     }
   };
 
@@ -22329,7 +22038,7 @@ function VAPTTesting({
                   title={
                     allowed
                       ? tool?.description
-                      : `${tool?.description || name} — Access denied by administrator.`
+                      : userToolRestriction(id) || `${tool?.description || name} — Access denied by administrator.`
                   }
                   className={`border px-4 py-3 text-xs font-semibold transition ${
                     selected
@@ -22376,7 +22085,7 @@ function VAPTTesting({
                   title={
                     allowed
                       ? tool?.description
-                      : `${tool?.description || name} — Access denied by administrator.`
+                      : userToolRestriction(id) || `${tool?.description || name} — Access denied by administrator.`
                   }
                   className={`border px-4 py-3 text-xs font-semibold transition ${
                     selected
@@ -22488,7 +22197,7 @@ function VAPTTesting({
                   title={
                     allowed
                       ? tool?.description
-                      : `${tool?.description || name} — Access denied by administrator.`
+                      : userToolRestriction(id) || `${tool?.description || name} — Access denied by administrator.`
                   }
                   className={`border px-4 py-3 text-xs font-semibold transition ${
                     selected
@@ -22615,7 +22324,7 @@ function VAPTTesting({
                   title={
                     allowed
                       ? tool?.description
-                      : `${tool?.description || name} — Access denied by administrator.`
+                      : userToolRestriction(id) || `${tool?.description || name} — Access denied by administrator.`
                   }
                   className={`border px-4 py-3 text-xs font-semibold transition ${
                     selected
@@ -22684,6 +22393,10 @@ function VAPTTesting({
             </h2>
           </div>
 
+          <p className="mb-4 text-xs leading-5 text-amber-300">
+            Hydra and John require separately approved credential input files. This URL-only workspace records Input Required and does not start either test.
+          </p>
+
           <div className="flex flex-wrap gap-2">
             {(vaptRegistry?.stages?.find(
               (stage) => stage.stage === "06 Credential Testing"
@@ -22703,7 +22416,7 @@ function VAPTTesting({
                   title={
                     allowed
                       ? tool?.description
-                      : `${tool?.description || name} — Access denied by administrator.`
+                      : userToolRestriction(id) || `${tool?.description || name} — Access denied by administrator.`
                   }
                   className={`border px-4 py-3 text-xs font-semibold transition ${
                     selected
@@ -22755,7 +22468,7 @@ function VAPTTesting({
                   title={
                     allowed
                       ? tool?.description
-                      : `${tool?.description || name} — Access denied by administrator.`
+                      : userToolRestriction(id) || `${tool?.description || name} — Access denied by administrator.`
                   }
                   className={`border px-4 py-3 text-xs font-semibold transition ${
                     selected
@@ -22807,7 +22520,7 @@ function VAPTTesting({
                   title={
                     allowed
                       ? tool?.description
-                      : `${tool?.description || name} — Access denied by administrator.`
+                      : userToolRestriction(id) || `${tool?.description || name} — Access denied by administrator.`
                   }
                   className={`border px-4 py-3 text-xs font-semibold transition ${
                     selected
@@ -22858,7 +22571,7 @@ function VAPTTesting({
                   title={
                     allowed
                       ? tool?.description
-                      : `${tool?.description || name} — Access denied by administrator.`
+                      : userToolRestriction(id) || `${tool?.description || name} — Access denied by administrator.`
                   }
                   className={`border px-4 py-3 text-xs font-semibold transition ${
                     selected
@@ -25922,23 +25635,8 @@ function MultiToolResultsPage({ scanResult, onBack }) {
     1
   );
 
-  const elapsedValues = tools
-    .map((toolId) => {
-      const result = getToolResult(toolId);
-      const value = Number(
-        result?.results?.elapsed_seconds ??
-          result?.elapsed_seconds ??
-          result?.duration_seconds
-      );
-
-      return Number.isFinite(value) ? value : 0;
-    })
-    .filter((value) => value > 0);
-
-  const observedRuntime =
-    elapsedValues.length > 0
-      ? Math.max(...elapsedValues)
-      : null;
+  const timing = runtimeEvidence(scanResult, tools, getToolResult);
+  const assessmentIds = savedAssessmentIds(scanResult, tools, getToolResult);
 
   const completedCount = tools.filter((tool) => formatStatus(tool) === "Completed").length;
   const warningCount = tools.filter((tool) => formatStatus(tool) === "Completed with warnings").length;
@@ -25946,10 +25644,8 @@ function MultiToolResultsPage({ scanResult, onBack }) {
     getToolOutcome(getToolResult(tool), statuses?.[tool]).status
   )).length;
   const toolOutcomes = tools.map(tool => getToolOutcome(getToolResult(tool), statuses?.[tool]));
-  const combinedStatus = !tools.length ? "unknown"
-    : completedCount === tools.length ? "completed"
-    : failedCount === tools.length ? "failed"
-    : toolOutcomes.some(outcome => !outcome.terminal) ? "running" : "completed_with_errors";
+  const inputCount = toolOutcomes.filter(outcome => outcome.status === "input_required").length;
+  const combinedStatus = combinedOutcomeStatus(toolOutcomes);
   const assessmentOutcome = getToolOutcome({ status: combinedStatus }, scanResult?.status);
 
   const toolMeta = {
@@ -25990,9 +25686,23 @@ function MultiToolResultsPage({ scanResult, onBack }) {
     },
   };
 
+  const nucleiFindingState = toolFindingState("Nuclei", getToolResult("nuclei"), statuses?.nuclei,
+    Array.isArray(nucleiData?.findings) ? nucleiData.findings : nuclei?.findings);
+  const zapFindingState = toolFindingState("OWASP ZAP", getToolResult("owasp-zap"), statuses?.["owasp-zap"],
+    Array.isArray(zapData?.findings) ? zapData.findings : zapData?.alerts);
+  const nucleiCountsAvailable = nucleiFindings.length > 0 || nucleiFindingState.confirmedZero;
+  const zapCountsAvailable = zapFindings.length > 0 || zapFindingState.confirmedZero;
+  const renderFindingNotice = state => (
+    <div role="status" className={`border p-5 ${state.tone === "error" ? "border-red-500/30 bg-red-500/5" : state.tone === "warning" ? "border-yellow-500/30 bg-yellow-500/5" : "border-white/10 bg-white/[0.02]"}`}>
+      <p className="text-sm font-semibold text-gray-200">{state.title}</p>
+      <p className="mt-2 text-xs text-gray-400">{state.message}</p>
+    </div>
+  );
+
   const renderZapDetails = () => (
     <div className="space-y-5 pt-5">
-      <div className="grid gap-3 sm:grid-cols-4">
+      {zapFindings.length > 0 && zapFindingState.status !== "completed" && renderFindingNotice(zapFindingState)}
+      <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(90px, 1fr))" }}>
         {[
           ["Alerts", zapData?.total_alerts ?? zapFindings.length],
           ["Findings", zapData?.total_findings ?? zapFindings.length],
@@ -26003,7 +25713,7 @@ function MultiToolResultsPage({ scanResult, onBack }) {
             <p className="text-[9px] uppercase tracking-wider text-gray-600">
               {label}
             </p>
-            <p className="mt-2 text-xl font-bold text-white">{value}</p>
+            <p className="mt-2 text-xl font-bold text-white">{zapCountsAvailable ? value : "—"}</p>
           </div>
         ))}
       </div>
@@ -26016,9 +25726,7 @@ function MultiToolResultsPage({ scanResult, onBack }) {
         </div>
 
         {zapFindings.length === 0 ? (
-          <p className="p-5 text-xs text-gray-500">
-            No ZAP findings were returned.
-          </p>
+          renderFindingNotice(zapFindingState)
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -26464,7 +26172,8 @@ function MultiToolResultsPage({ scanResult, onBack }) {
 
   const renderNucleiDetails = () => (
     <div className="space-y-5 pt-5">
-      <div className="grid gap-3 sm:grid-cols-5">
+      {nucleiFindings.length > 0 && nucleiFindingState.status !== "completed" && renderFindingNotice(nucleiFindingState)}
+      <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(90px, 1fr))" }}>
         {Object.entries(
           nucleiFindings.reduce(
             (counts, finding) => {
@@ -26495,21 +26204,14 @@ function MultiToolResultsPage({ scanResult, onBack }) {
               {label}
             </p>
             <p className="mt-2 text-xl font-bold text-white">
-              {value}
+              {nucleiCountsAvailable ? value : "—"}
             </p>
           </div>
         ))}
       </div>
 
       {nucleiFindings.length === 0 ? (
-        <div className="border border-purple-500/20 bg-purple-500/[0.03] p-5">
-          <p className="text-sm font-semibold text-purple-200">
-            No vulnerabilities reported by Nuclei
-          </p>
-          <p className="mt-1 text-xs text-gray-500">
-            The native Nuclei execution completed without returning findings.
-          </p>
-        </div>
+        renderFindingNotice(nucleiFindingState)
       ) : (
         <div className="space-y-3">
           {nucleiFindings.map((finding, index) => (
@@ -26608,7 +26310,7 @@ function MultiToolResultsPage({ scanResult, onBack }) {
         return (
           <div className="pt-5">
             <p className="mb-3 text-xs text-yellow-400">
-              Native result renderer is not configured for this tool.
+              {getToolResult(toolId)?.message || getToolResult(toolId)?.error || "Inspect the recorded tool output below."}
             </p>
             <details className="border border-white/10">
               <summary className="cursor-pointer px-4 py-3 text-xs uppercase tracking-wider text-gray-400">
@@ -26667,15 +26369,12 @@ function MultiToolResultsPage({ scanResult, onBack }) {
 
           <div className="border border-white/10 bg-black/30 p-4">
             <p className="text-[9px] uppercase tracking-wider text-gray-600">
-              Assessment ID
+              Saved Assessment IDs
             </p>
             <p className="mt-2 break-all text-xs font-semibold text-white">
-              {safeText(
-                scanResult?.assessment_id ||
-                  scanResult?.run_id ||
-                  scanResult?.vapt_run_id
-              )}
+              {assessmentIds.length ? assessmentIds.map(id => `#${id}`).join(", ") : "No saved assessment IDs returned"}
             </p>
+            {scanResult?.ui_run_id && <p className="mt-2 break-all text-[10px] text-gray-500">Browser run: {scanResult.ui_run_id}</p>}
           </div>
 
           <div className="border border-white/10 bg-black/30 p-4">
@@ -26683,7 +26382,8 @@ function MultiToolResultsPage({ scanResult, onBack }) {
               Execution
             </p>
             <p className="mt-2 text-xs font-semibold text-white">
-              {completedCount} completed · {warningCount} with warnings · {failedCount} failed/unavailable
+              {completedCount} completed · {warningCount} with warnings · {failedCount} failed/unavailable · {inputCount} require input
+              <span className="mt-2 block text-[10px] text-gray-500">{timing.detail}</span>
             </p>
           </div>
 
@@ -26701,14 +26401,14 @@ function MultiToolResultsPage({ scanResult, onBack }) {
       {/* SUMMARY METRICS */}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {[
-          ["Tools Executed", tools.length, "text-red-400", "◈"],
+          ["Tools Selected", tools.length, "text-red-400", "◈"],
           ["Hosts Discovered", hostsDiscovered, "text-cyan-300", "▣"],
           ["Open Ports", totalOpenPorts, "text-red-400", "⌁"],
           ["Reported Findings", totalFindings, "text-purple-300", "▤"],
           [
-            "Observed Runtime",
-            observedRuntime !== null
-              ? `${observedRuntime.toFixed(2)}s`
+            timing.label,
+            timing.seconds !== null
+              ? `${timing.seconds.toFixed(2)}s`
               : "—",
             "text-orange-300",
             "◷",
@@ -26920,7 +26620,7 @@ function MultiToolResultsPage({ scanResult, onBack }) {
           </h2>
         </div>
 
-        <div className="grid gap-4 xl:grid-cols-4">
+        <div className="grid items-start gap-4 xl:grid-cols-4">
           {tools.map((toolId) => {
             const id = String(toolId).toLowerCase();
             const result = getToolResult(id);
@@ -26946,8 +26646,11 @@ function MultiToolResultsPage({ scanResult, onBack }) {
             } else if (id === "nikto") {
               primaryValue = niktoFindings.length;
               primaryLabel = "Findings";
+            } else if (id === "owasp-zap") {
+              primaryValue = zapCountsAvailable ? zapFindings.length : "—";
+              primaryLabel = "Findings";
             } else if (id === "nuclei") {
-              primaryValue = nucleiFindings.length;
+              primaryValue = nucleiCountsAvailable ? nucleiFindings.length : "—";
               primaryLabel = "Findings";
             }
 
@@ -26993,7 +26696,7 @@ function MultiToolResultsPage({ scanResult, onBack }) {
 
                   <div>
                     <p className="text-[8px] uppercase tracking-wider text-gray-600">
-                      Evidence
+                      Returned data
                     </p>
                     <p className="mt-1 text-lg font-black text-white">
                       {result ? "Available" : "None"}
@@ -27045,9 +26748,9 @@ function MultiToolResultsPage({ scanResult, onBack }) {
             } else if (id === "nikto") {
               metric = `${niktoFindings.length} Findings`;
             } else if (id === "nuclei") {
-              metric = `${nucleiFindings.length} Findings`;
+              metric = nucleiCountsAvailable ? `${nucleiFindings.length} Findings` : "Findings unavailable";
             } else if (id === "owasp-zap") {
-              metric = `${zapFindings.length} Findings`;
+              metric = zapCountsAvailable ? `${zapFindings.length} Findings` : "Findings unavailable";
             }
 
             return (
@@ -52720,6 +52423,7 @@ function RiskAssessmentResults({ onBack }) {
   const riskLevels = summary.risk_levels || {};
   const validation = summary.validation || {};
   const findings = summary.findings || [];
+  const riskCvss = scoredCvss(findings);
 
   return (
     <div className="min-h-full bg-black p-6 text-white">
@@ -52805,8 +52509,8 @@ function RiskAssessmentResults({ onBack }) {
             <div className="grid gap-4 md:grid-cols-4">
               {[
                 ["Total Findings", summary.total_findings ?? 0],
-                ["Average CVSS", Number(summary.average_cvss ?? 0).toFixed(2)],
-                ["Highest CVSS", Number(summary.highest_cvss ?? 0).toFixed(2)],
+                ["Average CVSS", formatCvss(riskCvss.average)],
+                ["Highest CVSS", formatCvss(riskCvss.highest)],
                 ["Overall Risk", summary.overall_risk || "N/A"],
               ].map(([label, value]) => (
                 <div
@@ -53045,13 +52749,7 @@ function VAPTReportResults({ onBack }) {
   const validation = risk.validation || {};
   const findings = canonical.findings || [];
 
-  const chartData = [
-    ["CRITICAL", severity.CRITICAL || 0],
-    ["HIGH", severity.HIGH || 0],
-    ["MEDIUM", severity.MEDIUM || 0],
-    ["LOW", severity.LOW || 0],
-    ["NONE", severity.NONE || 0],
-  ].filter(([, value]) => Number(value) > 0);
+  const chartData = severityDistribution(severity);
 
   return (
     <div className="min-h-full bg-black p-6 text-white">
@@ -53152,7 +52850,7 @@ function VAPTReportResults({ onBack }) {
               {[
                 ["Assessment", metadata.assessment_id ?? assessmentId],
                 ["Total Findings", risk.total_findings ?? findings.length],
-                ["Average CVSS", Number(risk.average_cvss ?? 0).toFixed(2)],
+                ["Average CVSS", formatCvss(risk.average_cvss)],
                 ["Overall Risk", risk.overall_risk || "N/A"],
               ].map(([label, value]) => (
                 <div

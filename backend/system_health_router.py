@@ -1,4 +1,5 @@
 import platform
+import os
 import time
 from datetime import datetime, timezone
 
@@ -9,6 +10,7 @@ from sqlalchemy import text
 from database import engine
 from postgres_event_listener import postgres_event_listener
 from rbac import require_role
+from startup_settings import StartupSettings
 
 router = APIRouter(prefix="/system", tags=["System Health"])
 
@@ -64,7 +66,10 @@ def system_health(current_user=Depends(require_role(3))):
         and not listener_connection.closed
     )
 
-    if listener_running and listener_thread_alive and listener_connected:
+    listener_enabled = StartupSettings.from_environment().postgres_listeners
+    if not listener_enabled:
+        listener = _component("DISABLED", "Event listener disabled by server configuration.")
+    elif listener_running and listener_thread_alive and listener_connected:
         listener = _component(
             "HEALTHY",
             "PostgreSQL real-time event listener is running.",
@@ -157,34 +162,34 @@ def log_pipeline_health(current_user=Depends(require_role(3))):
         and not listener_connection.closed
     )
 
-    # System journal: verify that journalctl can be queried.
-    try:
-        result = subprocess.run(
-            ["journalctl", "--no-pager", "-n", "1", "-o", "short-iso"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        journal_ok = result.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        journal_ok = False
+    controls = StartupSettings.from_environment()
+    # A disabled collector must not start a host command just to render health.
+    journal_ok = False
+    if controls.host_collectors:
+        try:
+            result = subprocess.run(
+                ["journalctl", "--no-pager", "-n", "1", "-o", "short-iso"],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            journal_ok = result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
     # Application access log
     access_log = Path(__file__).resolve().parent / "runtime_logs" / "access.log"
     access_exists = access_log.is_file()
-    access_readable = access_exists and access_log.stat().st_mode is not None
+    access_readable = access_exists and os.access(access_log, os.R_OK)
 
     components = {
         "postgres_event_listener": {
-            "status": "HEALTHY" if listener else "CRITICAL",
-            "message": "PostgreSQL event listener is running."
-            if listener else "PostgreSQL event listener is not healthy.",
+            "status": "DISABLED" if not controls.postgres_listeners else "HEALTHY" if listener else "CRITICAL",
+            "message": "Event listener disabled by server configuration." if not controls.postgres_listeners
+            else "PostgreSQL event listener is running." if listener else "PostgreSQL event listener is not healthy.",
         },
         "system_journal": {
-            "status": "HEALTHY" if journal_ok else "CRITICAL",
-            "message": "System journal query succeeded."
-            if journal_ok else "System journal query failed.",
+            "status": "DISABLED" if not controls.host_collectors else "HEALTHY" if journal_ok else "CRITICAL",
+            "message": "Host collectors disabled by server configuration." if not controls.host_collectors
+            else "System journal query succeeded." if journal_ok else "System journal query failed.",
         },
         "application_access_log": {
             "status": "HEALTHY" if access_exists and access_readable else "WARNING",

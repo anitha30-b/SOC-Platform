@@ -10,6 +10,10 @@ const helpers=fs.existsSync(helperPath)?vm.runInNewContext(
   '(function(){'+fs.readFileSync(helperPath,'utf8').replace(/^export /gm,'')+
   '\nreturn {getToolOutcome,isTerminalToolStatus,normalizeToolStatus};})()'
 ):{};
+Object.assign(helpers,vm.runInNewContext(
+  '(function(){'+fs.readFileSync(path.join(path.dirname(filename),'toolExecution.mjs'),'utf8').replace(/^export /gm,'')+
+  '\nreturn {combinedOutcomeStatus};})()'
+));
 const metricsPath=path.join(path.dirname(filename),'toolMetrics.js');
 if(fs.existsSync(metricsPath)) Object.assign(helpers,vm.runInNewContext(
   '(function(){'+fs.readFileSync(metricsPath,'utf8').replace(/^export /gm,'')+
