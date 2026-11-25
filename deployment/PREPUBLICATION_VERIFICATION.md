@@ -72,7 +72,7 @@ startup/build acceptance still need a completed verification run.
 
 The subsequent Kali runner adds a tested Python socket guard to all verification
 Python processes, allowing loopback test services while rejecting external DNS,
-connect, bind and datagram operations through Python sockets. Its five stdlib
+connect, bind and datagram operations through Python sockets. Its six stdlib
 guard tests passed locally. This is not an OS sandbox for arbitrary native
 binaries. Dependency installation uses package registries before that guard is
 enabled. The blocked Windows full-backend command is not retried by this runner.

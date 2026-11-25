@@ -155,6 +155,7 @@ def main():
         test_env = dict(npm_env, DATABASE_URL='sqlite://',
             JWT_SECRET_KEY='disposable-local-verification-not-for-deployment',
             ZAP_URL='http://127.0.0.1:1', ZAP_API_KEY='',
+            SOC_VERIFICATION_GUARD_DIR=str(guard),
             PYTHONPATH=os.pathsep.join(map(str, (guard, candidate / 'backend', candidate / 'backend/tests'))))
         for name in ('SOC_INITIALIZE_DATABASE_ON_STARTUP', 'SOC_ENABLE_FIREWALL_OPERATIONS',
                      'SOC_ENABLE_SIEM_INGESTION', 'SOC_ENABLE_SNORT_COLLECTOR',

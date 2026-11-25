@@ -142,6 +142,19 @@ def run_check(name,command,cwd,path,timeout,directory,env):
     return row
 
 
+def verification_python_path(root, guard_value=None):
+    paths = [root/'backend', root/'backend/tests']
+    if guard_value:
+        guard = Path(guard_value).resolve()
+        installed = guard/'sitecustomize.py'
+        reviewed = root/'deployment/verification_network_guard.py'
+        if (not guard.is_relative_to(root.resolve().parent) or not installed.is_file()
+                or hashlib.sha256(installed.read_bytes()).digest() != hashlib.sha256(reviewed.read_bytes()).digest()):
+            raise ValueError('The local verification network guard differs from the reviewed source.')
+        paths.insert(0, guard)
+    return os.pathsep.join(map(str, paths))
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--only',nargs='+',help='Rerun named checks from the reviewed allowlist.')
@@ -157,7 +170,7 @@ def main():
                SOC_NMAP_AUDIT_BACKEND=str(ROOT/'backend'),SOC_REPORT_AUDIT_BACKEND=str(ROOT/'backend'),
                SOC_SCAN_AUDIT_BACKEND=str(ROOT/'backend'),PYTHONUNBUFFERED='1')
     env['SOC_TOOL_AUDIT_BACKEND']=str(ROOT/'backend')
-    env['PYTHONPATH']=str(ROOT/'backend')+os.pathsep+str(ROOT/'backend/tests')
+    env['PYTHONPATH']=verification_python_path(ROOT, os.environ.get('SOC_VERIFICATION_GUARD_DIR'))
     checks=manifest(ROOT)
     if args.only:
         unknown=set(args.only)-{row[0] for row in checks}

@@ -1,7 +1,10 @@
 """Only stdlib child processes and owned loopback sockets; no application imports."""
 from pathlib import Path
+import os
+import runpy
 import subprocess
 import sys
+import tempfile
 import unittest
 
 GUARD = Path(__file__).with_name('verification_network_guard.py')
@@ -69,6 +72,23 @@ finally:
             client.sendall(b'fixture')
             assert server.recv(7) == b'fixture'
 ''')
+
+    def test_child_test_path_preserves_only_the_reviewed_guard(self):
+        namespace = runpy.run_path(str(GUARD.with_name('verify_source.py')), run_name='guard_path_fixture')
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            candidate = base/'candidate'
+            (candidate/'deployment').mkdir(parents=True)
+            guard = base/'guard'
+            guard.mkdir()
+            reviewed = GUARD.read_bytes()
+            (candidate/'deployment/verification_network_guard.py').write_bytes(reviewed)
+            (guard/'sitecustomize.py').write_bytes(reviewed)
+            python_path = namespace['verification_python_path'](candidate, str(guard))
+            self.assertEqual(python_path.split(os.pathsep)[0], str(guard.resolve()))
+            (guard/'sitecustomize.py').write_text('# changed guard', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                namespace['verification_python_path'](candidate, str(guard))
 
 
 if __name__ == '__main__':
