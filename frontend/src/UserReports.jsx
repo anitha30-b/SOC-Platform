@@ -162,8 +162,10 @@ export default function UserReports({ apiUrl, view, onNavigate }) {
           Available formats are listed for each completed report.
         </p>
         <p className="mt-4 text-slate-400">
-          Generate complete reports through VAPT Stage 09 after completing its
-          required risk assessment.
+          Nmap result-page downloads export files to your device without creating a saved report.
+          To add a library entry, open VAPT Testing, complete Stage 08 Risk Assessment,
+          then generate a report in Stage 09 for the same saved assessment.
+          Completed scans with zero vulnerability findings are also selectable; no rescan is required.
         </p>
         <button className={`${button} mt-5`} onClick={() => onNavigate("vapt")}>
           Open VAPT Reporting Workspace

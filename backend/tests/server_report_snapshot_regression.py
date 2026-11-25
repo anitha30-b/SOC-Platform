@@ -4,6 +4,7 @@ No application startup, production database, external API, scan or file download
 Report download responses and generated report records remain in memory only.
 """
 import ast
+import __future__
 import asyncio
 from datetime import datetime
 import json
@@ -45,7 +46,7 @@ def snapshot_function():
         if {node.name for node in nodes}!=wanted:
             raise RuntimeError('Snapshot fixture helpers differ from expected.')
         exec(compile(ast.fix_missing_locations(ast.Module(body=nodes,type_ignores=[])),
-                     str(ROOT/filename),'exec'),namespace)
+                     str(ROOT/filename),'exec', flags=__future__.annotations.compiler_flag),namespace)
     return namespace
 
 

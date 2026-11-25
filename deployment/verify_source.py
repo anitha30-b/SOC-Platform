@@ -24,7 +24,7 @@ USER_TESTS=[
     'hunting_authorization_regression.py','incident_authorization_regression.py',
     'ioc_authorization_regression.py','logs_scope_regression.py',
     'nmap_profile_separation_regression.py','notification_authorization_regression.py',
-    'report_authorization_regression.py','report_cvss_regression.py',
+    'report_authorization_regression.py','report_cvss_regression.py','report_assessment_selection_regression.py',
     'risk_management_regression.py','saved_searches_authorization_regression.py',
     'secrets_authorization_regression.py','security_events_authorization_regression.py',
     'support_authorization_regression.py','support_privacy_regression.py',
@@ -38,6 +38,8 @@ ENGINE_TESTS=[
     'test_correlation_detection.py','test_anomaly_detection.py','test_telemetry_siem.py',
 ]
 FRONTEND_TESTS = ['security_events_search_regression.cjs', 'tool_result_display_regression.cjs', 'tool_count_report_regression.cjs', 'admin_discovery_refresh_regression.cjs', 'deployment_api_regression.cjs', 'subdomain_results_refresh_regression.cjs', 'subdomain_vapt_display_regression.cjs', 'subdomain_profiles_ui_regression.cjs', 'user_navigation_regression.cjs']
+
+FRONTEND_TESTS.append('report_assessment_selection_regression.cjs')
 
 BOOTSTRAP=r'''
 import os, runpy, socket, sys, unittest

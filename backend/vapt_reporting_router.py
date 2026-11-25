@@ -5,9 +5,10 @@ from uuid import uuid4
 from io import BytesIO
 from xml.etree.ElementTree import Element, SubElement, tostring
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -27,6 +28,43 @@ router = APIRouter(
 )
 
 REPORT_JOBS = {}
+
+
+@router.get("/assessments")
+def reporting_assessments(
+    offset: int = Query(0, ge=0),
+    page_size: int = Query(100, ge=1, le=100),
+    current_user=Depends(require_role(1)),
+    db: Session = Depends(get_db),
+):
+    """Personally owned completed scans, including scans with zero findings.
+
+    Findings cannot serve as the assessment catalogue: a successful port-only
+    or zero-finding scan has assessment history but no SecurityFinding rows.
+    """
+    completed = ("completed", "completed_with_errors")
+    status = func.lower(Assessment.vapt_status)
+    query = db.query(Assessment).filter(
+        Assessment.user_id == current_user.id,
+        or_(
+            status.in_(completed),
+            # Older assessment rows may only have an overall completion state.
+            (or_(Assessment.vapt_status.is_(None), status == "not_started"))
+            & func.lower(Assessment.overall_status).in_(completed),
+        ),
+    )
+    total = query.count()
+    rows = query.order_by(Assessment.id.desc()).offset(offset).limit(page_size).all()
+    return {
+        "scope": "personal",
+        "total": total,
+        "next_offset": offset + page_size if offset + page_size < total else None,
+        "assessments": [
+            {"id": row.id, "target": row.target,
+             "vapt_status": row.vapt_status, "overall_status": row.overall_status}
+            for row in rows
+        ],
+    }
 
 
 class ReportRequest(BaseModel):

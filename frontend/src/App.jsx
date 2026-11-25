@@ -8,6 +8,7 @@ import { useCallback as useAssetLoadCallback } from "react";
 import AccountProfile from "./AccountProfile";
 import AccountNotificationCenter from "./AccountNotificationCenter";
 import UserReports from "./UserReports";
+import { loadReportAssessments } from "./reportAssessments.mjs";
 import PortScanner from "./PortScanner";
 import TestingScanHistory from "./TestingScanHistory";
 import SecurityAssessmentEntry from "./SecurityAssessmentEntry";
@@ -27272,6 +27273,11 @@ function NmapResultsPage({ scanResult, onBack }) {
           <p className="text-[10px] uppercase tracking-[0.3em] text-red-500">Security Workspace / Nmap Results</p>
           <h1 className="mt-2 text-3xl font-bold text-white">Nmap Scan Report</h1>
           <p className="mt-1 text-sm text-gray-500">Dedicated results page for {scanResult?.target || "the scanned target"}</p>
+          <p className="mt-2 text-sm text-gray-400">
+            These downloads export the scan to your device. To create an entry in Security Reports,
+            return to VAPT Testing, run Stage 08 Risk Assessment for this saved assessment,
+            then generate its Stage 09 VAPT report. A new scan is not required.
+          </p>
         </div>
         <button type="button" onClick={onBack} className="border border-white/10 px-4 py-2 text-xs text-gray-400 hover:border-red-600 hover:text-white">
           ← Back to VAPT Testing
@@ -52583,65 +52589,21 @@ function RiskAssessmentResults({ onBack }) {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const loadAssessmentsFromFindings = async () => {
+    const controller = new AbortController();
+    let active = true;
+    const loadAssessments = async () => {
       try {
-        const token = localStorage.getItem("token");
-
-        if (!token) {
-          setError("Your session has expired. Please login again.");
-          return;
-        }
-
-        const response = await axios.get(
-          `${API_URL}/security-findings`,
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          }
-        );
-
-        const findings = Array.isArray(response.data)
-          ? response.data
-          : [];
-
-        const uniqueAssessments = Array.from(
-          new Map(
-            findings
-              .filter((finding) => finding?.assessment_id)
-              .map((finding) => [
-                String(finding.assessment_id),
-                {
-                  id: Number(finding.assessment_id),
-                  target:
-                    finding.affected_asset ||
-                    finding.affected_url ||
-                    "VAPT Assessment",
-                },
-              ])
-          ).values()
-        );
-
-        setAssessments(uniqueAssessments);
-
-        if (uniqueAssessments.length > 0) {
-          setAssessmentId(String(uniqueAssessments[0].id));
-          setError("");
-        } else {
-          setError(
-            "No VAPT assessments with security findings are available."
-          );
-        }
+        const rows = await loadReportAssessments(API_URL, localStorage.getItem("token"), { signal: controller.signal });
+        if (!active) return;
+        setAssessments(rows);
+        setAssessmentId(rows.length ? String(rows[0].id) : "");
+        setError(rows.length ? "" : "No completed VAPT assessments are available in your account.");
       } catch (err) {
-        setError(
-          err?.response?.data?.detail ||
-            err?.message ||
-            "Unable to load VAPT assessments."
-        );
+        if (active && err.name !== "AbortError") setError(err.message || "Unable to load VAPT assessments.");
       }
     };
-
-    loadAssessmentsFromFindings();
+    loadAssessments();
+    return () => { active = false; controller.abort(); };
   }, []);
 
   const runAssessment = async () => {
@@ -52932,52 +52894,22 @@ function VAPTReportResults({ onBack }) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
 
-  const loadAssessments = async () => {
-    try {
-      setError("");
-      const response = await axios.get(
-        `${API_URL}/security-findings`,
-        authConfig
-      );
-
-      const findings = Array.isArray(response.data)
-        ? response.data
-        : response.data?.findings || response.data?.items || [];
-
-      const map = new Map();
-
-      findings.forEach((finding) => {
-        const id = finding.assessment_id;
-        if (id === null || id === undefined) return;
-
-        if (!map.has(id)) {
-          map.set(id, {
-            id,
-            target:
-              finding.affected_asset ||
-              finding.affected_url ||
-              `Assessment ${id}`,
-          });
-        }
-      });
-
-      const rows = Array.from(map.values()).sort((a, b) => b.id - a.id);
-      setAssessments(rows);
-
-      if (!assessmentId && rows.length) {
-        setAssessmentId(String(rows[0].id));
-      }
-    } catch (err) {
-      setError(
-        err?.response?.data?.detail ||
-          err?.message ||
-          "Unable to load assessments."
-      );
-    }
-  };
-
   useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    const loadAssessments = async () => {
+      try {
+        const rows = await loadReportAssessments(API_URL, localStorage.getItem("token"), { signal: controller.signal });
+        if (!active) return;
+        setAssessments(rows);
+        setAssessmentId(rows.length ? String(rows[0].id) : "");
+        setError(rows.length ? "" : "No completed VAPT assessments are available in your account.");
+      } catch (err) {
+        if (active && err.name !== "AbortError") setError(err.message || "Unable to load VAPT assessments.");
+      }
+    };
     loadAssessments();
+    return () => { active = false; controller.abort(); };
   }, []);
 
   const downloadReport = async (format) => {
