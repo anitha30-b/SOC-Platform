@@ -15,6 +15,66 @@ router = APIRouter(
 )
 
 
+@router.get("/user/history")
+def get_user_report_history(
+    current_user=Depends(require_role(1)),
+    db: Session = Depends(get_db),
+):
+    """List generated PDF reports owned by the signed-in client account."""
+    reports = (
+        db.query(Report)
+        .filter(Report.user_id == current_user.id)
+        .order_by(Report.generated_at.desc(), Report.id.desc())
+        .limit(100)
+        .all()
+    )
+    return {
+        "scope": "personal",
+        "source": "generated_reports",
+        "reports": [
+            {
+                "report_id": report.report_id,
+                "assessment_id": report.assessment_id,
+                "report_type": report.report_type,
+                "filename": report.filename,
+                "status": report.status,
+                "file_available": (GENERATED_REPORTS_DIR / Path(report.filename).name).is_file()
+                    and Path(report.filename).name == report.filename,
+                "generated_at": report.generated_at.isoformat() if report.generated_at else None,
+            }
+            for report in reports
+        ],
+    }
+
+
+@router.get("/user/{report_id}/download")
+def download_user_report(
+    report_id: str,
+    current_user=Depends(require_role(1)),
+    db: Session = Depends(get_db),
+):
+    """Download only a generated PDF whose database row belongs to this user."""
+    report = (
+        db.query(Report)
+        .filter(Report.report_id == report_id, Report.user_id == current_user.id)
+        .first()
+    )
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found.")
+    filename = Path(report.filename).name
+    if filename != report.filename or not filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Invalid report file.")
+    report_path = GENERATED_REPORTS_DIR / filename
+    if not report_path.is_file():
+        raise HTTPException(status_code=404, detail="The generated PDF file is no longer available.")
+    return FileResponse(
+        path=str(report_path),
+        media_type="application/pdf",
+        filename=filename,
+        headers={"X-Report-ID": report.report_id},
+    )
+
+
 # ============================================================
 # GENERATED REPORT STORAGE
 # ============================================================

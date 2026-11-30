@@ -99,6 +99,7 @@ from admin_email_header_analysis_router import router as admin_email_header_anal
 
 # SOC Incident Management
 from incident import router as incident_router
+from billing import router as billing_router
 
 
 # ============================================================
@@ -414,6 +415,7 @@ app.include_router(admin_email_header_analysis_router)
 
 # SOC Incident Management
 app.include_router(incident_router)
+app.include_router(billing_router)
 
 
 # ============================================================

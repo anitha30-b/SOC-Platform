@@ -1253,6 +1253,8 @@ async def _execute_nmap_command(
                 "-Pn",
                 "-T5",
                 "-sT",
+                "-O",
+                "--osscan-guess",
                 "--top-ports",
                 "1000",
                 "--max-retries",
@@ -1350,6 +1352,8 @@ async def _execute_nmap_command(
                 "-Pn",
                 "-T4",
                 "-sT",
+                "-O",
+                "--osscan-guess",
                 "--top-ports",
                 "1000",
                 "-sV",
@@ -2209,8 +2213,6 @@ async def _execute_masscan_command(
     started = time.perf_counter()
 
     command = [
-        "sudo",
-        "-n",
         MASSCAN_PATH,
         masscan_target,
         "-p80,443",
@@ -2585,9 +2587,15 @@ class MasscanRunRequest(BaseModel):
 @router.post("/masscan/run-async")
 async def run_masscan_async(
     request: MasscanRunRequest,
-    current_user: User = Depends(require_role(3)),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if current_user.role_id not in (1, 3):
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to run Masscan.",
+        )
+
     require_user_tool_permission(
         db,
         current_user,

@@ -12,6 +12,7 @@ class UserCreate(BaseModel):
     username: str
     email: EmailStr
     password: str
+    organization: str | None = None
 
 
 class UserResponse(BaseModel):
@@ -43,6 +44,7 @@ class UserMeResponse(BaseModel):
     username: str
     email: EmailStr
     role_id: int
+    client_id: Optional[int] = None
 
 
 # ==================================================

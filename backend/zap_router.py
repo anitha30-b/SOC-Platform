@@ -52,6 +52,7 @@ router = APIRouter(
 
 
 
+import re
 from zap_configuration import load_zap_configuration
 ZAP_URL, ZAP_API_KEY = load_zap_configuration()
 
@@ -341,8 +342,12 @@ async def start_zap_scan(request: ZapScanRequest, current_user: User=Depends(req
         return {'status': 'started', 'target': target, 'scan_id': scan_id, 'assessment_id': assessment.id}
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
         db.rollback()
+        diagnostic = re.sub(r"(?i)(apikey=)[^&\s'\"]+", r"\1[redacted]", str(exc))
+        if ZAP_API_KEY:
+            diagnostic = diagnostic.replace(ZAP_API_KEY, "[redacted]")
+        print(f"[ZAP] Start/record failure: {type(exc).__name__}: {diagnostic}")
         raise HTTPException(status_code=502, detail='Unable to start or record ZAP scan')
 
 

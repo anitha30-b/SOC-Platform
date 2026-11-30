@@ -826,7 +826,11 @@ export const USER_NAV_GROUPS = [
       [
         "Profile",
         "profile"
-      ]
+      ],
+      [
+        "Billing & Subscription",
+        "billing"
+      ],
     ]
   }
 ];

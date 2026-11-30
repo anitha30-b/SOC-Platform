@@ -3,7 +3,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 from database import get_db
-from models import User, UserSession
+from models import User, UserSession, Client
 from security import decode_access_token
 from datetime import datetime
 
@@ -66,7 +66,8 @@ def get_current_user(
 def require_role(required_role_id: int):
 
     def role_checker(
-        current_user: User = Depends(get_current_user)
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
     ):
 
         if current_user.role_id != required_role_id:
@@ -74,6 +75,19 @@ def require_role(required_role_id: int):
                 status_code=403,
                 detail="You do not have permission to access this resource"
             )
+
+        if required_role_id == 1 and current_user.client_id is not None:
+            tenant = db.query(Client).filter(Client.id == current_user.client_id).first()
+            if tenant and not tenant.billing_exempt and tenant.billing_status not in {"active", "trialing"}:
+                raise HTTPException(
+                    status_code=402,
+                    detail={
+                        "code": "subscription_required",
+                        "message": "An active subscription is required to access the workspace.",
+                        "billing_route": "billing",
+                        "billing_status": tenant.billing_status,
+                    },
+                )
 
         return current_user
 

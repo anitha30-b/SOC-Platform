@@ -42,7 +42,4 @@ def effective_tool_permissions(db, user):
     for row in rows:
         row['permission_allowed'] = row['allowed']
         row['restriction_reason'] = None
-        if row['tool_name'].strip().lower() == 'masscan' and user.role_id != 3:
-            row['allowed'] = False
-            row['restriction_reason'] = 'Masscan launch requires an administrator account.'
     return rows

@@ -36,6 +36,7 @@ function date(value) {
 export default function UserReports({ apiUrl, view, onNavigate }) {
   const library = view === "reports-security";
   const [data, setData] = useState(null);
+  const [legacyReports, setLegacyReports] = useState([]);
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
   const [refresh, setRefresh] = useState(0);
@@ -58,14 +59,24 @@ export default function UserReports({ apiUrl, view, onNavigate }) {
         const params = new URLSearchParams({
           search, offset: String(offset), page_size: "25",
         });
-        const response = await fetch(`${apiUrl}/vapt/reporting/history?${params}`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: controller.signal,
-        });
+        const headers = { Authorization: `Bearer ${token}` };
+        const [response, legacyResponse] = await Promise.all([
+          fetch(`${apiUrl}/vapt/reporting/history?${params}`, {
+            headers, signal: controller.signal,
+          }),
+          fetch(`${apiUrl}/reports/user/history`, {
+            headers, signal: controller.signal,
+          }),
+        ]);
         if (!response.ok) throw new Error(`Report history API returned ${response.status}.`);
         const body = await response.json();
         if (!Array.isArray(body.reports)) throw new Error("Unexpected report history response.");
-        if (active) setData(body);
+        if (!legacyResponse.ok) throw new Error(`Generated report history API returned ${legacyResponse.status}.`);
+        const legacyBody = await legacyResponse.json();
+        if (active) {
+          setData(body);
+          setLegacyReports(Array.isArray(legacyBody.reports) ? legacyBody.reports : []);
+        }
       } catch (err) {
         if (active && err.name !== "AbortError") setError(err.message);
       } finally {
@@ -116,6 +127,39 @@ export default function UserReports({ apiUrl, view, onNavigate }) {
     }
   }
 
+  async function downloadLegacy(report) {
+    setDownloading(`${report.report_id}-PDF`);
+    setError("");
+    try {
+      const token = localStorage.getItem("token");
+      if (!token) throw new Error("Authentication required. Please log in again.");
+      const response = await fetch(
+        `${apiUrl}/reports/user/${encodeURIComponent(report.report_id)}/download`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!response.ok) {
+        let message = `Report download returned ${response.status}.`;
+        try {
+          const body = await response.json();
+          if (typeof body.detail === "string") message = body.detail;
+        } catch {}
+        throw new Error(message);
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = report.filename || `${report.report_id}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setError(err.message || "Unable to download report.");
+    } finally {
+      setDownloading("");
+    }
+  }
+
   if (!library) {
     const page = pages[view];
     return (
@@ -153,23 +197,59 @@ export default function UserReports({ apiUrl, view, onNavigate }) {
 
       <section className={panel}>
         <p>
-          Persisted VAPT reports owned by your account, including when your account
-          belongs to a client. Legacy PDFs stored in the separate Report table
-          and browser-generated downloads are not included in this library.
+          Reports generated for your account are listed below, including saved VAPT
+          reports and generated PDF reports. The history is scoped to your account.
         </p>
         <p className="mt-4">
           Downloads contain the report content captured at generation time.
           Available formats are listed for each completed report.
         </p>
         <p className="mt-4 text-slate-400">
-          Nmap result-page downloads export files to your device without creating a saved report.
-          To add a library entry, open VAPT Testing, complete Stage 08 Risk Assessment,
+          Nmap result-page downloads export files to your device and are not retained by
+          the server as report records. To add a saved VAPT report, open VAPT Testing, complete Stage 08 Risk Assessment,
           then generate a report in Stage 09 for the same saved assessment.
           Completed scans with zero vulnerability findings are also selectable; no rescan is required.
         </p>
         <button className={`${button} mt-5`} onClick={() => onNavigate("vapt")}>
           Open VAPT Reporting Workspace
         </button>
+      </section>
+
+      <section className={panel}>
+        <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-semibold text-white">Generated PDF Reports</h2>
+            <p className="mt-1 text-sm text-slate-400">Previously generated PDFs recorded for your account.</p>
+          </div>
+          <span className="text-sm text-slate-400">{legacyReports.length} stored</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[780px]">
+            <thead><tr className="text-slate-400">
+              {["Report ID", "Assessment", "Type", "Status", "Generated", "Download"].map(
+                (label) => <th key={label} className={cell}>{label}</th>
+              )}
+            </tr></thead>
+            <tbody>
+              {legacyReports.filter((report) => !search || [report.report_id, report.assessment_id, report.report_type, report.status]
+                .some((value) => String(value ?? "").toLowerCase().includes(search.toLowerCase())))
+                .map((report) => <tr key={report.report_id}>
+                  <td className={cell}>{report.report_id}</td>
+                  <td className={cell}>{report.assessment_id}</td>
+                  <td className={cell}>{report.report_type}</td>
+                  <td className={cell}>{report.status}</td>
+                  <td className={cell}>{date(report.generated_at)}</td>
+                  <td className={cell}>{report.file_available ? <button
+                    className={button}
+                    disabled={Boolean(downloading)}
+                    onClick={() => downloadLegacy(report)}>
+                    {downloading === `${report.report_id}-PDF` ? "Downloading..." : "PDF"}
+                  </button> : <span className="text-amber-400">File unavailable</span>}</td>
+                </tr>)}
+              {!legacyReports.length && <tr><td className={cell} colSpan={6}>No generated PDF reports recorded yet.</td></tr>}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       {error && <div role="alert" className="rounded border border-red-800 p-5 text-red-300">{error}</div>}

@@ -8,6 +8,9 @@ import { useCallback as useAssetLoadCallback } from "react";
 import AccountProfile from "./AccountProfile";
 import AccountNotificationCenter from "./AccountNotificationCenter";
 import UserReports from "./UserReports";
+import UserOverview from "./UserOverview";
+import BillingSubscription from "./BillingSubscription";
+import AdminBillingDashboard from "./AdminBillingDashboard";
 import { toolFailureRecord, toolFindingState } from "./toolFailure.mjs";
 import { userToolRestriction, credentialInputRequirement, combinedOutcomeStatus } from "./toolExecution.mjs";
 import { savedAssessmentIds, runtimeEvidence } from "./multiToolEvidence.mjs";
@@ -992,6 +995,14 @@ const ADMIN_NAV = [
       ["Service Accounts", "admin-service-accounts"],
       ["API Keys", "admin-api-keys"],
       ["Sessions", "admin-sessions"],
+    ],
+  },
+  {
+    id: "billing",
+    label: "Billing & Payments",
+    icon: "$",
+    items: [
+      ["Payment Dashboard", "admin-billing"],
     ],
   },
   {
@@ -3610,6 +3621,7 @@ function AdminDashboard({ onLogout }) {
 
   const [openGroups, setOpenGroups] = useState({
     overview: true,
+    billing: false,
     access: true,
     assets: false,
     integrations: false,
@@ -4091,6 +4103,10 @@ function AdminDashboard({ onLogout }) {
           }}
         />
       );
+    }
+
+    if (activeMenu === "admin-billing") {
+      return <AdminBillingDashboard apiUrl={API_URL} />;
     }
 
     if (activeMenu === "assessments") {
@@ -9133,6 +9149,7 @@ function UserLogin({ onBack, onSuccess, onRegister }) {
 function UserRegister({ onBack, onSuccess }) {
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
+  const [organization, setOrganization] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -9144,7 +9161,7 @@ function UserRegister({ onBack, onSuccess }) {
     setError("");
     setSuccess("");
 
-    if (!username.trim() || !email.trim() || !password || !confirmPassword) {
+    if (!username.trim() || !email.trim() || !organization.trim() || !password || !confirmPassword) {
       setError("Please fill in all fields.");
       return;
     }
@@ -9162,12 +9179,14 @@ function UserRegister({ onBack, onSuccess }) {
       await axios.post(`${API_URL}/auth/register`, {
         username: username.trim(),
         email: email.trim(),
+        organization: organization.trim(),
         password,
       });
 
       setSuccess("Account created successfully. Redirecting to User Login...");
       setUsername("");
       setEmail("");
+      setOrganization("");
       setPassword("");
       setConfirmPassword("");
       window.setTimeout(onSuccess, 900);
@@ -9207,7 +9226,7 @@ function UserRegister({ onBack, onSuccess }) {
                 <div className="mb-5 flex h-10 w-10 items-center justify-center rounded-md bg-red-600 font-bold">S</div>
                 <p className="text-xs uppercase tracking-[0.3em] text-red-500">SOC PLATFORM</p>
                 <h2 className="mt-3 text-3xl font-bold">Create User Account</h2>
-                <p className="mt-2 text-sm text-gray-500">Register a User / Client account.</p>
+                <p className="mt-2 text-sm text-gray-500">Create your organization workspace and client account.</p>
               </div>
 
               <form onSubmit={handleSubmit} className="border border-white/10 bg-[#0d0d0d] p-7">
@@ -9217,6 +9236,10 @@ function UserRegister({ onBack, onSuccess }) {
 
                 <label className="text-xs uppercase tracking-wider text-gray-500">Email</label>
                 <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="user@example.com" autoComplete="email"
+                  className="mt-2 mb-5 w-full border border-white/10 bg-[#080808] px-4 py-3 text-sm text-white outline-none placeholder:text-gray-700 focus:border-red-600" />
+
+                <label className="text-xs uppercase tracking-wider text-gray-500">Organization</label>
+                <input type="text" value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="Company or organization name" autoComplete="organization"
                   className="mt-2 mb-5 w-full border border-white/10 bg-[#080808] px-4 py-3 text-sm text-white outline-none placeholder:text-gray-700 focus:border-red-600" />
 
                 <label className="text-xs uppercase tracking-wider text-gray-500">Password</label>
@@ -9363,10 +9386,7 @@ function UserDashboard({ onLogout }) {
           signal: controller.signal,
         };
 
-        const [meResponse, dashboardResponse] = await Promise.all([
-          axios.get(`${API_URL}/auth/me`, config),
-          axios.get(`${API_URL}/client/dashboard`, config),
-        ]);
+        const meResponse = await axios.get(`${API_URL}/auth/me`, config);
 
         if (stopped) return;
         if (meResponse.data.role_id !== 1) {
@@ -9376,6 +9396,20 @@ function UserDashboard({ onLogout }) {
         }
 
         setUser(meResponse.data);
+        if (meResponse.data.client_id) {
+          const billingResponse = await axios.get(`${API_URL}/billing/status`, config);
+          if (stopped) return;
+          if (!billingResponse.data.can_access) {
+            setDashboard(null);
+            setError("");
+            setActiveMenu("billing");
+            return;
+          }
+        }
+
+        const dashboardResponse = await axios.get(`${API_URL}/client/dashboard`, config);
+        if (stopped) return;
+
         setDashboard(dashboardResponse.data);
         setOverviewUpdatedAt(new Date());
         setError("");
@@ -9606,6 +9640,7 @@ function UserDashboard({ onLogout }) {
             </div>
           )}
 
+
           {/* DASHBOARD */}
           {activeMenu === "juice-shop" && (
             <div className="space-y-6">
@@ -9723,7 +9758,17 @@ function UserDashboard({ onLogout }) {
             </div>
           )}
 
-          {activeMenu === "dashboard" && (
+          {activeMenu === "dashboard" && <UserOverview
+            dashboard={dashboard}
+            loading={loading}
+            error={error}
+            username={displayUsername}
+            client={clientName}
+            organization={organization}
+            updatedAt={overviewUpdatedAt}
+            onNavigate={setActiveMenu}
+          />}
+          {false && activeMenu === "dashboard" && (
             <>
               <div className="mb-8">
                 <p className="text-xs uppercase tracking-[0.3em] text-red-500">
@@ -10774,6 +10819,7 @@ function UserDashboard({ onLogout }) {
           )}
 
           {/* OTHER MODULES */}
+          {activeMenu === "billing" && <BillingSubscription apiUrl={API_URL} />}
           {activeMenu === "profile" && (
             <AccountProfile apiUrl={API_URL}>
               <TelegramConnection />
@@ -10819,6 +10865,7 @@ function UserDashboard({ onLogout }) {
             activeMenu !== "copilot" &&
             activeMenu !== "support" &&
             activeMenu !== "profile" &&
+            activeMenu !== "billing" &&
             activeMenu !== "databases" && activeMenu !== "domains" &&
             activeMenu !== "applications" &&
             activeMenu !== "asset-groups" &&
@@ -18758,7 +18805,19 @@ function VAPTTesting({
     );
   };
 
-  const allowedVaptTools = allVaptTools.filter(isToolAllowed);
+  // Include enabled registry-only tools (for example Nuclei and Subdomain
+  // Discovery) so Select All matches the tools users can actually select.
+  const registryVaptTools = Array.isArray(vaptRegistry?.tools)
+    ? vaptRegistry.tools.filter((tool) => tool?.enabled !== false)
+    : [];
+  const selectableVaptTools = [
+    ...new Map(
+      [...allVaptTools, ...registryVaptTools]
+        .filter((tool) => tool?.id && tool.id !== "report-generator")
+        .map((tool) => [tool.id, tool])
+    ).values(),
+  ];
+  const allowedVaptTools = selectableVaptTools.filter(isToolAllowed);
 
   useEffect(() => {
     let cancelled = false;
@@ -20257,6 +20316,7 @@ function VAPTTesting({
           target: result?.target || targetUrl.trim(),
           tool: "owasp-zap",
         };
+        const isMultiToolRun = Boolean(vaptRunId && vaptRunTools.length > 1);
 
         setZapResults(completedResult);
         setZapProgress(100);
@@ -20269,16 +20329,18 @@ function VAPTTesting({
           ...current,
           "owasp-zap": completedResult,
         }));
-        setStatus("Completed");
-        setMessage(
-          `OWASP ZAP scan completed for ${completedResult.target}: ${
-            completedResult.total_findings ??
-            completedResult.total_alerts ??
-            (Array.isArray(completedResult.findings)
-              ? completedResult.findings.length
-              : 0)
-          } finding(s).`
-        );
+        if (!isMultiToolRun) {
+          setStatus("Completed");
+          setMessage(
+            `OWASP ZAP scan completed for ${completedResult.target}: ${
+              completedResult.total_findings ??
+              completedResult.total_alerts ??
+              (Array.isArray(completedResult.findings)
+                ? completedResult.findings.length
+                : 0)
+            } finding(s).`
+          );
+        }
 
         localStorage.setItem("active_vapt_target", completedResult.target);
         localStorage.setItem(
@@ -20301,6 +20363,12 @@ function VAPTTesting({
           scan_profile: "Dev CICD",
           tool: "owasp-zap",
         };
+
+        if (isMultiToolRun) {
+          setLoading(false);
+          setZapScanId(null);
+          return;
+        }
 
         resultRedirectTimeout = window.setTimeout(() => {
           if (stopped) return;
@@ -20470,15 +20538,9 @@ function VAPTTesting({
       const started = outcomes.some(outcome =>
         !["unknown", "selected", "input_required", "not_started"].includes(outcome.status));
       if (!started && !outcomes.every(outcome => outcome.status === "input_required")) return;
-      const specialized = ["nmap", "nikto", "nuclei", "masscan", "owasp-zap", "hping3",
-        "wireshark", "tshark", "snort", "hydra", "john"];
-      const allFinished = vaptRunTools.every((toolId, index) => {
-        const outcome = outcomes[index];
-        if (outcome.status === "input_required") return true;
-        if (!outcome.terminal) return false;
-        if (["failed", "timeout", "not_available", "cancelled"].includes(outcome.status)) return true;
-        return !specialized.includes(toolId) || Boolean(vaptRunResults[toolId]);
-      });
+      const allFinished = outcomes.every((outcome) =>
+        outcome.status === "input_required" || outcome.terminal
+      );
       if (!allFinished) return;
       window.clearInterval(timer);
       setVaptRunRedirected(true);
@@ -20493,9 +20555,19 @@ function VAPTTesting({
       setMessage(`Multi-tool VAPT finished: ${completedCount} completed, ${warningCount} with warnings, ${
         failedCount
       } failed/timed out/unavailable/cancelled, ${inputCount} require input.`);
+      const completeResults = Object.fromEntries(
+        vaptRunTools.map((toolId, index) => [
+          toolId,
+          vaptRunResults[toolId] || {
+            tool: toolId,
+            status: outcomes[index].status,
+            error: "The tool finished without returning result data.",
+          },
+        ])
+      );
       const unifiedResult = {
         target: targetUrl.trim(), scan_type: "multi-tool", scan_profile: "multi-tool", status,
-        tools: vaptRunTools, results: vaptRunResults,
+        tools: vaptRunTools, results: completeResults,
         tool_statuses: Object.fromEntries(vaptRunTools.map((toolId, index) => [toolId, outcomes[index].label])),
         generated_at: new Date().toISOString(),
         ui_run_id: vaptRunId,

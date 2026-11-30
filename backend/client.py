@@ -32,7 +32,9 @@ def create_client(
     new_client = Client(
         name=client_data.name,
         email=client_data.email,
-        organization=client_data.organization
+        organization=client_data.organization,
+        billing_exempt=False,
+        billing_status="pending",
     )
 
     db.add(new_client)

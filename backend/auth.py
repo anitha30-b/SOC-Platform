@@ -5,7 +5,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 from database import get_db
-from models import User, Role, AuditLog, UserSession
+from models import User, Role, AuditLog, UserSession, Client
 from schemas import (
     UserCreate,
     UserResponse,
@@ -70,11 +70,23 @@ def register_user(
             detail="Client role has not been created"
         )
 
+    organization_name = (user_data.organization or "").strip() or user_data.username.strip()
+    new_client = Client(
+        name=organization_name,
+        email=user_data.email,
+        organization=organization_name,
+        billing_exempt=False,
+        billing_status="pending",
+    )
+    db.add(new_client)
+    db.flush()
+
     new_user = User(
         username=user_data.username,
         email=user_data.email,
         hashed_password=hash_password(user_data.password),
-        role_id=client_role.id
+        role_id=client_role.id,
+        client_id=new_client.id,
     )
 
     db.add(new_user)

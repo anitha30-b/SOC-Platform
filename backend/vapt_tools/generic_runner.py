@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 
 class GenericToolError(Exception):
@@ -61,10 +62,12 @@ def build_command(
         ]
 
     if tool_id == "whois":
-        return [
-            resolved,
-            target,
-        ]
+        candidate = target if "://" in target else f"//{target}"
+        parsed_target = urlsplit(candidate)
+        whois_target = (parsed_target.hostname or target).rstrip(".")
+        if whois_target.lower().startswith("www."):
+            whois_target = whois_target[4:]
+        return [resolved, whois_target]
 
     if tool_id == "dns-recon":
         return [

@@ -121,7 +121,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertFalse(self.register()['enabled'])
         self.assertEqual(self.client.get('/tools').json(), [])
 
-    def test_masscan_role_restriction_does_not_change_catalogue_grants(self):
+    def test_masscan_respects_explicit_user_grant(self):
         with support.Factory() as db:
             tool = models.SecurityTool(name='Masscan', category='Network Security', enabled=True)
             db.add(tool)
@@ -131,9 +131,9 @@ class CatalogueTests(unittest.TestCase):
         self.role = 1
         row = next(row for row in self.client.get('/mine').json() if row['tool_name'] == 'Masscan')
         self.assertTrue(row['permission_allowed'])
-        self.assertFalse(row['allowed'])
+        self.assertTrue(row['allowed'])
         self.assertEqual(row['permission_state'], 'allow')
-        self.assertIn('administrator', row['restriction_reason'])
+        self.assertIsNone(row['restriction_reason'])
         with support.Factory() as db:
             self.assertTrue(db.query(models.UserToolPermission).one().allowed)
 

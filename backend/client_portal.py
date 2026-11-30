@@ -3992,6 +3992,8 @@ def client_dashboard(
     from models import VAPTReportRun
 
     """Personal overview metrics aligned with user findings and report library."""
+    from datetime import timedelta
+
     total_assessments = (
         db.query(func.count(Assessment.id))
         .filter(Assessment.user_id == current_user.id)
@@ -4010,6 +4012,74 @@ def client_dashboard(
         )
         .scalar() or 0
     )
+    owned_assessments = (
+        db.query(Assessment)
+        .filter(Assessment.user_id == current_user.id)
+        .order_by(Assessment.created_at.desc(), Assessment.id.desc())
+        .limit(2000)
+        .all()
+    )
+    severity_rows = (
+        db.query(SecurityFinding.severity, func.count(SecurityFinding.id))
+        .filter(SecurityFinding.user_id == current_user.id)
+        .group_by(SecurityFinding.severity)
+        .all()
+    )
+    severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0, "other": 0}
+    for severity, count in severity_rows:
+        key = str(severity or "other").strip().lower()
+        severity_counts[key if key in severity_counts else "other"] += int(count or 0)
+    open_findings = (
+        db.query(func.count(SecurityFinding.id))
+        .filter(
+            SecurityFinding.user_id == current_user.id,
+            func.upper(SecurityFinding.status).in_(("OPEN", "NEW", "IN_PROGRESS")),
+        )
+        .scalar() or 0
+    )
+    recent_assessments = [
+        {
+            "id": row.id,
+            "target": row.target,
+            "status": row.overall_status,
+            "vapt_status": row.vapt_status,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        for row in owned_assessments[:6]
+    ]
+    assessment_status_counts = {}
+    for row in owned_assessments:
+        state = str(row.overall_status or row.vapt_status or "unknown").strip().lower()
+        assessment_status_counts[state] = assessment_status_counts.get(state, 0) + 1
+    recent_findings = (
+        db.query(SecurityFinding)
+        .filter(SecurityFinding.user_id == current_user.id)
+        .order_by(SecurityFinding.created_at.desc(), SecurityFinding.id.desc())
+        .limit(6)
+        .all()
+    )
+    recent_finding_data = [
+        {
+            "id": finding.id,
+            "title": finding.title,
+            "severity": finding.severity,
+            "status": finding.status,
+            "created_at": finding.created_at.isoformat() if finding.created_at else None,
+        }
+        for finding in recent_findings
+    ]
+    activity = []
+    today = datetime.utcnow().date()
+    counts_by_day = {}
+    for row in owned_assessments:
+        created_at = row.created_at
+        if created_at:
+            day = created_at.date()
+            if (today - day).days in range(7):
+                counts_by_day[day.isoformat()] = counts_by_day.get(day.isoformat(), 0) + 1
+    for age in range(6, -1, -1):
+        day = today - timedelta(days=age)
+        activity.append({"date": day.isoformat(), "assessments": counts_by_day.get(day.isoformat(), 0)})
 
     client = None
     if current_user.client_id is not None:
@@ -4041,6 +4111,12 @@ def client_dashboard(
         "total_findings": int(total_findings),
         "total_reports": int(completed_reports),
         "report_metric": "completed_vapt_report_runs",
+        "open_findings": int(open_findings),
+        "severity_counts": severity_counts,
+        "recent_assessments": recent_assessments,
+        "recent_findings": recent_finding_data,
+        "assessment_status_counts": assessment_status_counts,
+        "assessment_activity_7d": activity,
     }
 
 
