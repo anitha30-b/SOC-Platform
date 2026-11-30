@@ -86,6 +86,7 @@ class Client(Base):
     billing_plan_key = Column(String(80), nullable=True)
     stripe_customer_id = Column(String(120), nullable=True, unique=True)
     stripe_subscription_id = Column(String(120), nullable=True, unique=True)
+    razorpay_subscription_id = Column(String(120), nullable=True, unique=True)
     billing_updated_at = Column(DateTime, nullable=True)
 
     users = relationship(
@@ -111,6 +112,30 @@ class StripePaymentRecord(Base):
     client_id = Column(Integer, ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True)
     stripe_invoice_id = Column(String(120), nullable=False, unique=True, index=True)
     stripe_subscription_id = Column(String(120), nullable=True, index=True)
+    amount_paid = Column(BigInteger, nullable=False, default=0)
+    currency = Column(String(10), nullable=False)
+    status = Column(String(20), nullable=False, default="pending")
+    paid_at = Column(DateTime, nullable=True, index=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class RazorpayWebhookEvent(Base):
+    __tablename__ = "razorpay_webhook_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_id = Column(String(120), nullable=False, unique=True, index=True)
+    event_type = Column(String(120), nullable=False)
+    client_id = Column(Integer, ForeignKey("clients.id", ondelete="SET NULL"), nullable=True, index=True)
+    processed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class RazorpayPaymentRecord(Base):
+    __tablename__ = "razorpay_payment_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True)
+    razorpay_payment_id = Column(String(120), nullable=False, unique=True, index=True)
+    razorpay_subscription_id = Column(String(120), nullable=True, index=True)
     amount_paid = Column(BigInteger, nullable=False, default=0)
     currency = Column(String(10), nullable=False)
     status = Column(String(20), nullable=False, default="pending")
