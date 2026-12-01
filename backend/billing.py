@@ -1,8 +1,9 @@
-"""Razorpay Subscriptions and tenant billing status."""
+"""Stripe Checkout and subscription status for tenant billing."""
 import hashlib
 import hmac
 import json
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -13,39 +14,33 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database import get_db
-from models import Client, RazorpayPaymentRecord, RazorpayWebhookEvent, User
+from models import Client, StripePaymentRecord, StripeWebhookEvent, User
 from rbac import get_current_user, require_role
 
 
 router = APIRouter(prefix="/billing", tags=["Billing"])
-RAZORPAY_API = "https://api.razorpay.com/v1"
+STRIPE_API = "https://api.stripe.com/v1"
 
 
 def _plans() -> list[dict[str, Any]]:
-    raw = os.getenv("RAZORPAY_BILLING_PLANS_JSON", "[]")
+    raw = os.getenv("STRIPE_BILLING_PLANS_JSON", "[]")
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=503, detail="Razorpay billing plan configuration is invalid.") from exc
+        raise HTTPException(status_code=503, detail="Stripe billing plan configuration is invalid.") from exc
     if not isinstance(parsed, list):
-        raise HTTPException(status_code=503, detail="Razorpay billing plans must be a JSON list.")
+        raise HTTPException(status_code=503, detail="Stripe billing plan configuration must be a JSON list.")
     return [
         item for item in parsed
-        if isinstance(item, dict)
-        and item.get("key")
-        and item.get("name")
-        and str(item.get("plan_id", "")).startswith("plan_")
-        and str(item.get("total_count", "")).isdigit()
-        and int(item.get("total_count", 0)) > 0
+        if isinstance(item, dict) and item.get("key") and item.get("name") and str(item.get("price_id", "")).startswith("price_")
     ]
 
 
-def _razorpay_credentials() -> tuple[str, str]:
-    key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
-    key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
-    if not key_id or not key_secret:
-        raise HTTPException(status_code=503, detail="Razorpay is not configured on this server yet.")
-    return key_id, key_secret
+def _stripe_secret() -> str:
+    secret = os.getenv("STRIPE_SECRET_KEY", "").strip()
+    if not secret:
+        raise HTTPException(status_code=503, detail="Stripe is not configured on this server yet.")
+    return secret
 
 
 def _tenant_for_user(user: User, db: Session) -> Client:
@@ -59,12 +54,11 @@ def _tenant_for_user(user: User, db: Session) -> Client:
     return tenant
 
 
-def _payment_payload(payment: RazorpayPaymentRecord, organization: str | None = None) -> dict[str, Any]:
+def _payment_payload(payment: StripePaymentRecord, organization: str | None = None) -> dict[str, Any]:
     return {
         "organization": organization,
-        "invoice_id": payment.razorpay_payment_id,
-        "payment_id": payment.razorpay_payment_id,
-        "subscription_id": payment.razorpay_subscription_id,
+        "invoice_id": payment.stripe_invoice_id,
+        "subscription_id": payment.stripe_subscription_id,
         "amount_minor": int(payment.amount_paid or 0),
         "currency": payment.currency,
         "status": payment.status,
@@ -74,34 +68,35 @@ def _payment_payload(payment: RazorpayPaymentRecord, organization: str | None = 
 
 
 @router.get("/status")
-def billing_status(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def billing_status(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     tenant = _tenant_for_user(user, db)
-    payments = db.query(RazorpayPaymentRecord).filter(
-        RazorpayPaymentRecord.client_id == tenant.id
-    ).order_by(RazorpayPaymentRecord.created_at.desc()).limit(25).all()
-    plans = _plans()
+    payments = db.query(StripePaymentRecord).filter(
+        StripePaymentRecord.client_id == tenant.id
+    ).order_by(StripePaymentRecord.created_at.desc()).limit(25).all()
     return {
-        "provider": "razorpay",
+        "provider": "stripe",
         "organization": tenant.organization or tenant.name,
         "billing_exempt": bool(tenant.billing_exempt),
         "status": tenant.billing_status,
         "plan_key": tenant.billing_plan_key,
         "can_access": tenant.billing_exempt or tenant.billing_status in {"active", "trialing"},
-        "key_id": os.getenv("RAZORPAY_KEY_ID", "").strip() or None,
         "plans": [
             {key: plan.get(key) for key in ("key", "name", "description", "amount_minor", "currency", "interval") if key in plan}
-            for plan in plans
+            for plan in _plans()
         ],
-        "configured": bool(os.getenv("RAZORPAY_KEY_ID"))
-        and bool(os.getenv("RAZORPAY_KEY_SECRET"))
-        and bool(os.getenv("RAZORPAY_WEBHOOK_SECRET"))
-        and bool(plans),
+        "configured": bool(os.getenv("STRIPE_SECRET_KEY")) and bool(_plans()),
         "recent_payments": [_payment_payload(payment) for payment in payments],
     }
 
 
 @router.get("/admin/overview")
-def admin_billing_overview(admin: User = Depends(require_role(3)), db: Session = Depends(get_db)):
+def admin_billing_overview(
+    admin: User = Depends(require_role(3)),
+    db: Session = Depends(get_db),
+):
     tenants = db.query(Client).filter(Client.billing_exempt.is_(False)).order_by(Client.id.desc()).all()
     tenant_by_id = {tenant.id: tenant for tenant in tenants}
     statuses: dict[str, int] = {}
@@ -109,29 +104,30 @@ def admin_billing_overview(admin: User = Depends(require_role(3)), db: Session =
         key = (tenant.billing_status or "unknown").lower()
         statuses[key] = statuses.get(key, 0) + 1
 
-    payments = db.query(RazorpayPaymentRecord).order_by(
-        RazorpayPaymentRecord.created_at.desc()
+    payments = db.query(StripePaymentRecord).order_by(
+        StripePaymentRecord.created_at.desc()
     ).limit(100).all()
     payment_totals: dict[str, int] = {}
-    paid_count = db.query(func.count(RazorpayPaymentRecord.id)).filter(
-        RazorpayPaymentRecord.status == "paid"
+    paid_invoice_count = db.query(func.count(StripePaymentRecord.id)).filter(
+        StripePaymentRecord.status == "paid"
     ).scalar() or 0
     for currency, total_minor in db.query(
-        RazorpayPaymentRecord.currency,
-        func.sum(RazorpayPaymentRecord.amount_paid),
-    ).filter(RazorpayPaymentRecord.status == "paid").group_by(RazorpayPaymentRecord.currency).all():
+        StripePaymentRecord.currency,
+        func.sum(StripePaymentRecord.amount_paid),
+    ).filter(StripePaymentRecord.status == "paid").group_by(StripePaymentRecord.currency).all():
         payment_totals[str(currency or "unknown").upper()] = int(total_minor or 0)
 
-    events = db.query(RazorpayWebhookEvent).order_by(
-        RazorpayWebhookEvent.processed_at.desc()
+    recent_events = db.query(StripeWebhookEvent).order_by(
+        StripeWebhookEvent.processed_at.desc()
     ).limit(50).all()
+
     return {
         "summary": {
             "billable_organizations": len(tenants),
             "active_subscriptions": statuses.get("active", 0) + statuses.get("trialing", 0),
-            "past_due_subscriptions": statuses.get("past_due", 0) + statuses.get("halted", 0),
-            "pending_subscriptions": statuses.get("pending", 0) + statuses.get("created", 0) + statuses.get("authenticated", 0),
-            "paid_invoices_recorded": paid_count,
+            "past_due_subscriptions": statuses.get("past_due", 0),
+            "pending_subscriptions": statuses.get("pending", 0),
+            "paid_invoices_recorded": paid_invoice_count,
             "paid_totals_by_currency_minor": payment_totals,
         },
         "subscriptions": [
@@ -157,195 +153,182 @@ def admin_billing_overview(admin: User = Depends(require_role(3)), db: Session =
                 "client_id": event.client_id,
                 "processed_at": event.processed_at.isoformat() if event.processed_at else None,
             }
-            for event in events
+            for event in recent_events
         ],
     }
 
 
 @router.post("/checkout")
-async def create_subscription_checkout(body: dict[str, str], user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def create_checkout_session(
+    body: dict[str, str],
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     tenant = _tenant_for_user(user, db)
     if tenant.billing_exempt:
         raise HTTPException(status_code=400, detail="This organization is exempt from subscription billing.")
     if tenant.billing_status in {"active", "trialing"}:
         raise HTTPException(status_code=409, detail="This organization already has an active subscription.")
-    if tenant.razorpay_subscription_id and tenant.billing_status in {"created", "authenticated", "pending", "halted", "paused"}:
-        raise HTTPException(status_code=409, detail="A Razorpay subscription is already awaiting action for this organization.")
     plan_key = str(body.get("plan_key", "")).strip()
     plan = next((item for item in _plans() if item.get("key") == plan_key), None)
     if not plan:
-        raise HTTPException(status_code=400, detail="Choose a valid, server-configured Razorpay subscription plan.")
-    key_id, key_secret = _razorpay_credentials()
-    subscription_payload = {
-        "plan_id": str(plan["plan_id"]),
-        "total_count": int(plan["total_count"]),
-        "quantity": int(plan.get("quantity", 1)),
-        "customer_notify": False,
-        "notes": {"client_id": str(tenant.id), "plan_key": plan_key},
+        raise HTTPException(status_code=400, detail="Choose a valid, server-configured subscription plan.")
+
+    secret = _stripe_secret()
+    frontend_url = os.getenv("FRONTEND_PUBLIC_URL", "http://127.0.0.1:5173").rstrip("/")
+    form: dict[str, str] = {
+        "mode": "subscription",
+        "success_url": f"{frontend_url}/?billing=success",
+        "cancel_url": f"{frontend_url}/?billing=cancelled",
+        "client_reference_id": str(tenant.id),
+        "line_items[0][price]": str(plan["price_id"]),
+        "line_items[0][quantity]": "1",
+        "subscription_data[metadata][client_id]": str(tenant.id),
+        "subscription_data[metadata][plan_key]": plan_key,
+        "metadata[client_id]": str(tenant.id),
+        "metadata[plan_key]": plan_key,
     }
+    if tenant.stripe_customer_id:
+        form["customer"] = tenant.stripe_customer_id
+    else:
+        form["customer_email"] = tenant.email
+
     try:
         async with httpx.AsyncClient(timeout=20) as client:
             response = await client.post(
-                f"{RAZORPAY_API}/subscriptions",
-                json=subscription_payload,
-                auth=(key_id, key_secret),
+                f"{STRIPE_API}/checkout/sessions",
+                data=form,
+                auth=(secret, ""),
+                headers={"Idempotency-Key": f"tenant-{tenant.id}-{plan_key}-{int(time.time())}"},
             )
         response.raise_for_status()
-        subscription = response.json()
+        session = response.json()
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail="Razorpay could not create the subscription.") from exc
-    subscription_id = subscription.get("id")
-    if not subscription_id:
-        raise HTTPException(status_code=502, detail="Razorpay returned no subscription ID.")
-    tenant.razorpay_subscription_id = str(subscription_id)
+        raise HTTPException(status_code=502, detail="Stripe could not create a checkout session.") from exc
+
+    if not session.get("url"):
+        raise HTTPException(status_code=502, detail="Stripe returned no checkout URL.")
     tenant.billing_plan_key = plan_key
-    tenant.billing_status = str(subscription.get("status") or "created")[:32]
+    tenant.billing_status = "pending"
     tenant.billing_updated_at = datetime.utcnow()
     db.commit()
-    return {
-        "provider": "razorpay",
-        "key_id": key_id,
-        "subscription_id": str(subscription_id),
-        "plan_key": plan_key,
-        "plan_name": str(plan.get("name") or "SOC workspace subscription"),
-        "customer_name": tenant.name,
-        "customer_email": tenant.email,
-    }
+    return {"checkout_url": session["url"], "session_id": session.get("id")}
 
 
-@router.post("/verify")
-async def verify_subscription_checkout(body: dict[str, str], user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    tenant = _tenant_for_user(user, db)
-    secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
-    if not secret:
-        raise HTTPException(status_code=503, detail="Razorpay is not configured on this server yet.")
-    payment_id = str(body.get("razorpay_payment_id", "")).strip()
-    subscription_id = str(body.get("razorpay_subscription_id", "")).strip()
-    signature = str(body.get("razorpay_signature", "")).strip()
-    if not payment_id or not subscription_id or not signature:
-        raise HTTPException(status_code=400, detail="Razorpay checkout verification fields are required.")
-    if not tenant.razorpay_subscription_id or not hmac.compare_digest(tenant.razorpay_subscription_id, subscription_id):
-        raise HTTPException(status_code=400, detail="The subscription does not match this organization.")
-    expected = hmac.new(
-        secret.encode("utf-8"),
-        f"{payment_id}|{subscription_id}".encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-    if not hmac.compare_digest(expected, signature):
-        raise HTTPException(status_code=400, detail="Invalid Razorpay checkout signature.")
-    # The Checkout signature proves the callback belongs to this subscription.
-    # Use Razorpay's current subscription status as the source of entitlement;
-    # mandate authorization alone does not necessarily mean a charge is active.
-    key_id, key_secret = _razorpay_credentials()
-    try:
-        async with httpx.AsyncClient(timeout=20) as client:
-            response = await client.get(
-                f"{RAZORPAY_API}/subscriptions/{subscription_id}",
-                auth=(key_id, key_secret),
-            )
-        response.raise_for_status()
-        subscription = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail="Razorpay could not confirm the subscription status.") from exc
-    status = str(subscription.get("status") or "authenticated").lower()
-    if status not in {"created", "authenticated", "active", "pending", "halted", "cancelled", "paused", "completed"}:
-        status = "authenticated"
-    tenant.billing_status = status
-    tenant.billing_updated_at = datetime.utcnow()
-    db.commit()
-    return {"verified": True, "status": tenant.billing_status, "can_access": tenant.billing_status == "active"}
-
-
-def _verify_webhook_signature(payload: bytes, signature: str, secret: str) -> bool:
-    if not signature:
+def _verify_stripe_signature(payload: bytes, signature_header: str, secret: str) -> bool:
+    timestamp = None
+    signatures = []
+    for element in signature_header.split(","):
+        key, separator, value = element.partition("=")
+        if not separator:
+            continue
+        if key == "t":
+            timestamp = value
+        elif key == "v1":
+            signatures.append(value)
+    if not timestamp or not signatures:
         return False
-    expected = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, signature)
+    try:
+        timestamp_int = int(timestamp)
+    except ValueError:
+        return False
+    if abs(int(time.time()) - timestamp_int) > 300:
+        return False
+    signed_payload = timestamp.encode("ascii") + b"." + payload
+    expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(expected, candidate) for candidate in signatures)
 
 
 @router.post("/webhook")
-async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
-    webhook_secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "").strip()
-    if not webhook_secret:
-        raise HTTPException(status_code=503, detail="Razorpay webhook signing secret is not configured.")
+async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
+    secret = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
+    if not secret:
+        raise HTTPException(status_code=503, detail="Stripe webhook signing secret is not configured.")
     payload = await request.body()
-    signature = request.headers.get("x-razorpay-signature", "")
-    if not _verify_webhook_signature(payload, signature, webhook_secret):
-        raise HTTPException(status_code=400, detail="Invalid Razorpay webhook signature.")
+    signature = request.headers.get("stripe-signature", "")
+    if not _verify_stripe_signature(payload, signature, secret):
+        raise HTTPException(status_code=400, detail="Invalid Stripe webhook signature.")
     try:
         event = json.loads(payload)
-        event_type = str(event["event"])
-        event_id = str(request.headers.get("x-razorpay-event-id") or hashlib.sha256(payload).hexdigest())
-        webhook_payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
-        subscription_data = webhook_payload.get("subscription") or {}
-        subscription_obj = subscription_data.get("entity") if isinstance(subscription_data, dict) else {}
-        payment_data = webhook_payload.get("payment") or {}
-        payment_obj = payment_data.get("entity") if isinstance(payment_data, dict) else {}
-        subscription_obj = subscription_obj if isinstance(subscription_obj, dict) else {}
-        payment_obj = payment_obj if isinstance(payment_obj, dict) else {}
+        event_id = str(event["id"])
+        event_type = str(event["type"])
+        obj = event["data"]["object"]
     except (ValueError, KeyError, TypeError) as exc:
-        raise HTTPException(status_code=400, detail="Malformed Razorpay webhook event.") from exc
+        raise HTTPException(status_code=400, detail="Malformed Stripe webhook event.") from exc
 
-    if db.query(RazorpayWebhookEvent).filter(RazorpayWebhookEvent.event_id == event_id).first():
+    if db.query(StripeWebhookEvent).filter(StripeWebhookEvent.event_id == event_id).first():
         return {"received": True, "duplicate": True}
 
-    notes = subscription_obj.get("notes") if isinstance(subscription_obj.get("notes"), dict) else {}
-    client_id = notes.get("client_id")
     tenant = None
-    if client_id:
+    metadata = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
+    invoice_parent = obj.get("parent") if isinstance(obj.get("parent"), dict) else {}
+    invoice_subscription_details = invoice_parent.get("subscription_details") if isinstance(invoice_parent.get("subscription_details"), dict) else {}
+    if not metadata and isinstance(invoice_subscription_details.get("metadata"), dict):
+        metadata = invoice_subscription_details["metadata"]
+    tenant_id = obj.get("client_reference_id") or metadata.get("client_id")
+    if tenant_id:
         try:
-            tenant = db.query(Client).filter(Client.id == int(client_id)).first()
+            tenant = db.query(Client).filter(Client.id == int(tenant_id)).first()
         except (ValueError, TypeError):
             tenant = None
-    subscription_id = subscription_obj.get("id") or payment_obj.get("subscription_id")
-    if tenant is None and subscription_id:
-        tenant = db.query(Client).filter(Client.razorpay_subscription_id == str(subscription_id)).first()
+    if tenant is None and obj.get("customer"):
+        tenant = db.query(Client).filter(Client.stripe_customer_id == str(obj["customer"])).first()
+    object_subscription_id = obj.get("subscription") or invoice_subscription_details.get("subscription")
+    if event_type.startswith("customer.subscription."):
+        object_subscription_id = obj.get("id") or object_subscription_id
+    if tenant is None and object_subscription_id:
+        tenant = db.query(Client).filter(Client.stripe_subscription_id == str(object_subscription_id)).first()
 
     if tenant:
-        if subscription_id:
-            tenant.razorpay_subscription_id = str(subscription_id)
-        mapped_status = {
-            "subscription.authenticated": "authenticated",
-            "subscription.activated": "active",
-            "subscription.charged": "active",
-            "subscription.resumed": "active",
-            "subscription.pending": "pending",
-            "subscription.halted": "halted",
-            "subscription.cancelled": "cancelled",
-            "subscription.paused": "paused",
-            "subscription.completed": "completed",
-            "payment.failed": "past_due",
-        }.get(event_type)
-        if mapped_status:
-            tenant.billing_status = mapped_status
-        if notes.get("plan_key"):
-            tenant.billing_plan_key = str(notes["plan_key"])[:80]
+        customer_id = obj.get("customer")
+        if customer_id:
+            tenant.stripe_customer_id = str(customer_id)
+        if event_type == "checkout.session.completed":
+            subscription_id = obj.get("subscription")
+            if subscription_id:
+                tenant.stripe_subscription_id = str(subscription_id)
+            if obj.get("payment_status") == "paid":
+                tenant.billing_status = "active"
+        elif event_type.startswith("customer.subscription."):
+            if obj.get("id"):
+                tenant.stripe_subscription_id = str(obj["id"])
+            tenant.billing_status = str(obj.get("status", "pending"))[:32]
+            if metadata.get("plan_key"):
+                tenant.billing_plan_key = str(metadata["plan_key"])[:80]
+        elif event_type == "invoice.paid":
+            tenant.billing_status = "active"
+        elif event_type == "invoice.payment_failed":
+            tenant.billing_status = "past_due"
         tenant.billing_updated_at = datetime.utcnow()
 
-    payment_id = payment_obj.get("id")
-    if tenant and payment_id and event_type in {"subscription.charged", "payment.captured", "payment.failed"}:
-        payment = db.query(RazorpayPaymentRecord).filter(
-            RazorpayPaymentRecord.razorpay_payment_id == str(payment_id)
+    if tenant and event_type in {"invoice.paid", "invoice.payment_failed"} and obj.get("id"):
+        invoice_id = str(obj["id"])
+        payment = db.query(StripePaymentRecord).filter(
+            StripePaymentRecord.stripe_invoice_id == invoice_id
         ).first()
         if payment is None:
-            payment = RazorpayPaymentRecord(
+            payment = StripePaymentRecord(
                 client_id=tenant.id,
-                razorpay_payment_id=str(payment_id),
-                currency=str(payment_obj.get("currency") or "INR").upper(),
+                stripe_invoice_id=invoice_id,
+                currency=str(obj.get("currency") or "usd").upper(),
             )
             db.add(payment)
         payment.client_id = tenant.id
-        payment.razorpay_subscription_id = str(payment_obj.get("subscription_id") or subscription_id or tenant.razorpay_subscription_id or "") or None
-        payment.amount_paid = int(payment_obj.get("amount") or 0)
-        payment.currency = str(payment_obj.get("currency") or "INR").upper()
-        payment.status = "failed" if event_type == "payment.failed" else "paid"
-        created_at = payment_obj.get("created_at")
-        if created_at:
-            payment.paid_at = datetime.fromtimestamp(int(created_at), tz=timezone.utc).replace(tzinfo=None)
-        elif payment.status == "paid":
+        payment.stripe_subscription_id = str(
+            obj.get("subscription") or invoice_subscription_details.get("subscription") or tenant.stripe_subscription_id or ""
+        ) or None
+        payment.amount_paid = int(obj.get("amount_paid") or 0)
+        payment.currency = str(obj.get("currency") or "usd").upper()
+        payment.status = "paid" if event_type == "invoice.paid" else "failed"
+        paid_at = (obj.get("status_transitions") or {}).get("paid_at") if isinstance(obj.get("status_transitions"), dict) else None
+        if paid_at:
+            payment.paid_at = datetime.fromtimestamp(int(paid_at), tz=timezone.utc).replace(tzinfo=None)
+        elif event_type == "invoice.paid":
             payment.paid_at = datetime.utcnow()
+        else:
+            payment.paid_at = None
 
-    db.add(RazorpayWebhookEvent(event_id=event_id, event_type=event_type, client_id=tenant.id if tenant else None))
+    db.add(StripeWebhookEvent(event_id=event_id, event_type=event_type, client_id=tenant.id if tenant else None))
     try:
         db.commit()
     except IntegrityError:

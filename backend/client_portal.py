@@ -3986,7 +3986,7 @@ def client_internal_attack_surface(
 
 @router.get("/dashboard")
 def client_dashboard(
-    current_user: User = Depends(require_role(1)),
+    current_user: User = Depends(require_role(1, enforce_billing=False)),
     db: Session = Depends(get_db),
 ):
     from models import VAPTReportRun

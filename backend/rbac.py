@@ -63,7 +63,7 @@ def get_current_user(
     return user
 
 
-def require_role(required_role_id: int):
+def require_role(required_role_id: int, *, enforce_billing: bool = True):
 
     def role_checker(
         current_user: User = Depends(get_current_user),
@@ -76,7 +76,7 @@ def require_role(required_role_id: int):
                 detail="You do not have permission to access this resource"
             )
 
-        if required_role_id == 1 and current_user.client_id is not None:
+        if enforce_billing and required_role_id == 1 and current_user.client_id is not None:
             tenant = db.query(Client).filter(Client.id == current_user.client_id).first()
             if tenant and not tenant.billing_exempt and tenant.billing_status not in {"active", "trialing"}:
                 raise HTTPException(

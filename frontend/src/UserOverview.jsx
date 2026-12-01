@@ -7,7 +7,7 @@ const severityRows = (counts = {}) => [
   ["Other", counts.other || 0, "#d1d5db"],
 ];
 
-export default function UserOverview({ dashboard, loading, error, username, client, organization, updatedAt, onNavigate }) {
+export default function UserOverview({ dashboard, billingStatus, loading, error, username, client, organization, updatedAt, onNavigate }) {
   const severities = severityRows(dashboard?.severity_counts);
   const totalFindings = severities.reduce((sum, [, value]) => sum + Number(value || 0), 0);
   let cursor = 0;
@@ -36,6 +36,11 @@ export default function UserOverview({ dashboard, loading, error, username, clie
         <p className="mt-1">Updated {updatedAt ? updatedAt.toLocaleTimeString() : "when data loads"}</p></div>
     </header>
     {error && <div role="alert" className="rounded border border-red-600/30 bg-red-600/10 p-4 text-sm text-red-300">{error}</div>}
+    {billingStatus?.can_access === false && <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
+      <span>Subscription status: {billingStatus.status || "pending"}. Some workspace features require an active subscription.</span>
+      <button onClick={() => onNavigate("billing")} className="border border-amber-400/40 px-3 py-2 text-xs font-semibold hover:bg-amber-400/10">View billing</button>
+    </div>}
+    {billingStatus?.status === "unavailable" && <div role="status" className="rounded border border-white/10 bg-white/5 p-4 text-sm text-gray-400">Billing status could not be loaded. Your account overview is still available.</div>}
 
     <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {cards.map(([label, value, detail, color]) => <article key={label} className="rounded-lg border border-white/10 bg-[#0d0d0d] p-5 shadow-lg shadow-black/10">

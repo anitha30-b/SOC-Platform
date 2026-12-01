@@ -9296,6 +9296,7 @@ function formatTimestampIST(value) {
 function UserDashboard({ onLogout }) {
   const [user, setUser] = useState(null);
   const [dashboard, setDashboard] = useState(null);
+  const [billingStatus, setBillingStatus] = useState(null);
   const [overviewUpdatedAt, setOverviewUpdatedAt] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -9397,14 +9398,18 @@ function UserDashboard({ onLogout }) {
 
         setUser(meResponse.data);
         if (meResponse.data.client_id) {
-          const billingResponse = await axios.get(`${API_URL}/billing/status`, config);
-          if (stopped) return;
-          if (!billingResponse.data.can_access) {
-            setDashboard(null);
-            setError("");
-            setActiveMenu("billing");
-            return;
+          try {
+            const billingResponse = await axios.get(`${API_URL}/billing/status`, config);
+            if (stopped) return;
+            setBillingStatus(billingResponse.data);
+          } catch (billingError) {
+            if (stopped || controller.signal.aborted) return;
+            // Billing status is useful for an overview notice, but must not
+            // redirect or prevent the account overview from loading.
+            setBillingStatus({ status: "unavailable", can_access: null });
           }
+        } else {
+          setBillingStatus(null);
         }
 
         const dashboardResponse = await axios.get(`${API_URL}/client/dashboard`, config);
@@ -9760,6 +9765,7 @@ function UserDashboard({ onLogout }) {
 
           {activeMenu === "dashboard" && <UserOverview
             dashboard={dashboard}
+            billingStatus={billingStatus}
             loading={loading}
             error={error}
             username={displayUsername}
