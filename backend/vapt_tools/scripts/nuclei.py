@@ -1,7 +1,8 @@
 import json
-import shutil
 import subprocess
 from typing import Any
+
+from vapt_tools.generic_runner import GenericToolError, resolve_executable
 
 
 NUCLEI_EXECUTABLE = "nuclei"
@@ -18,14 +19,10 @@ def check_nuclei() -> str:
     Raises:
         NucleiError: If Nuclei is not installed.
     """
-    executable = shutil.which(NUCLEI_EXECUTABLE)
-
-    if not executable:
-        raise NucleiError(
-            "Nuclei executable was not found on the system."
-        )
-
-    return executable
+    try:
+        return resolve_executable(NUCLEI_EXECUTABLE, tool_id="nuclei")
+    except GenericToolError as exc:
+        raise NucleiError(str(exc)) from exc
 
 
 def validate_target(target: str) -> str:

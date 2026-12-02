@@ -1,6 +1,7 @@
 # SOC_SUBDOMAIN_PROFILES_V1
 import time
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -14,15 +15,29 @@ class GenericToolError(Exception):
     """Raised when a registry tool cannot be executed safely."""
 
 
-def resolve_executable(executable: str) -> str:
-    path = shutil.which(executable)
+def resolve_executable(executable: str, tool_id: str | None = None) -> str:
+    """Resolve a tool from configured absolute paths first, then service PATH."""
+    configured_paths = {}
+    raw_paths = os.getenv("SOC_TOOL_PATHS_JSON", "").strip()
+    if raw_paths:
+        try:
+            configured_paths = json.loads(raw_paths)
+        except json.JSONDecodeError as exc:
+            raise GenericToolError("SOC_TOOL_PATHS_JSON must contain valid JSON.") from exc
+        if not isinstance(configured_paths, dict):
+            raise GenericToolError("SOC_TOOL_PATHS_JSON must be a JSON object.")
 
-    if not path:
+    configured = configured_paths.get(tool_id) if tool_id else None
+    path = str(configured).strip() if configured else shutil.which(executable)
+
+    if not path or not os.path.isfile(path):
         raise GenericToolError(
-            f"Executable '{executable}' was not found on the system."
+            f"Executable '{executable}' was not found at its configured path or on the service PATH."
         )
+    if os.name != "nt" and not os.access(path, os.X_OK):
+        raise GenericToolError(f"Configured executable for '{executable}' is not executable by the backend service account.")
 
-    return path
+    return os.path.abspath(path)
 
 
 def build_command(
@@ -38,7 +53,7 @@ def build_command(
     The target is always passed as a subprocess argument and is never
     interpreted through a shell.
     """
-    resolved = resolve_executable(executable)
+    resolved = resolve_executable(executable, tool_id)
     target = str(target).strip()
 
     if tool_id == "ping":

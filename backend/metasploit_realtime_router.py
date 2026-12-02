@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import os
 import shutil
 import time
 import uuid
@@ -108,10 +109,12 @@ async def _run_metasploit(
         original_target = request.target.strip()
         target, module, target_path, use_ssl = _validate_request(request)
 
-        executable = shutil.which("msfconsole")
+        executable = os.getenv("MSFCONSOLE_PATH", "").strip() or shutil.which("msfconsole")
 
-        if not executable:
-            raise RuntimeError("msfconsole executable was not found.")
+        if not executable or not os.path.isfile(executable):
+            raise RuntimeError("msfconsole executable was not found at MSFCONSOLE_PATH or on the backend service PATH.")
+        if os.name != "nt" and not os.access(executable, os.X_OK):
+            raise RuntimeError("msfconsole is not executable by the backend service account.")
 
         commands = [
             f"use {module}",
